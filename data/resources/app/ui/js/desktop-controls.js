@@ -3743,7 +3743,6 @@
     mountCustomSourcesManager();
     mountVideoProfileManager();
     mountVideotecaAndRadio();
-    mountThemeSwitcher();
     mountModalKeyGuard();
     mountRailDragScroll();
     fixChannelLogos();
