@@ -538,6 +538,53 @@ body {
   background: rgba(245, 208, 118, 0.16); color: #fae19a; cursor: pointer;
 }
 .dvr-radio-btn:hover { background: #d9a438; color: #120d05; }
+.dvr-iptv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(255px, 1fr));
+  gap: 10px;
+}
+.dvr-iptv-card {
+  display: flex; align-items: center; gap: 12px; text-align: left;
+  padding: 10px 12px; border-radius: 12px;
+  border: 1px solid rgba(245, 208, 118, 0.16);
+  background: rgba(255, 255, 255, 0.04); color: #faf6ec; cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+.dvr-iptv-card:hover {
+  background: rgba(217, 164, 56, 0.22); border-color: #f5d076; transform: translateY(-2px);
+}
+.dvr-iptv-logo-wrap {
+  width: 48px; height: 38px; flex: 0 0 48px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 8px; background: rgba(0, 0, 0, 0.45); overflow: hidden;
+}
+.dvr-iptv-logo {
+  max-width: 44px; max-height: 34px; object-fit: contain;
+}
+.dvr-iptv-logo-fallback { font-size: 20px; line-height: 1; }
+.dvr-iptv-info { min-width: 0; flex: 1; }
+.dvr-iptv-name {
+  font: 700 13.5px/1.25 "Segoe UI", sans-serif;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dvr-iptv-meta {
+  font-size: 11.5px; color: #c2b49a; margin-top: 2px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dvr-iptv-more {
+  display: block; margin: 16px auto 6px; padding: 10px 24px; border-radius: 999px;
+  border: 1px solid rgba(245, 208, 118, 0.4);
+  background: rgba(217, 164, 56, 0.16); color: #fae19a;
+  font: 700 13.5px/1.2 "Segoe UI", sans-serif; cursor: pointer;
+}
+.dvr-iptv-more:hover { background: #d9a438; color: #120d05; }
+.dvr-xtream-cfg {
+  display: flex; flex-wrap: wrap; gap: 8px;
+  padding: 6px 22px 10px;
+  border-bottom: 1px solid rgba(245, 208, 118, 0.14);
+}
+.dvr-xtream-cfg .dvr-search { min-width: 140px; }
+#player-infobar:empty { display: none !important; }
 
 /* ============================================================================
    FULL STRUCTURAL LAYOUT REDESIGN (Matches Luxury Gold / Sapphire / Titanium Mockup)

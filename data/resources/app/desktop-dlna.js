@@ -53,7 +53,7 @@ function getLanAddress(targetIp) {
 function escapeXml(value) {
   return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\"/g, "&quot;").replace(/'/g, "&apos;");
 }
-function httpRequest(urlValue, options, body) {
+function httpRequest(urlValue, options, body, timeoutMs) {
   const url = new URL(urlValue);
   const transport = url.protocol === "https:" ? https : http;
   return new Promise((resolve, reject) => {
@@ -63,7 +63,7 @@ function httpRequest(urlValue, options, body) {
       res.on("end", () => resolve({ statusCode: res.statusCode || 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
     });
     req.on("error", reject);
-    req.setTimeout(7000, () => req.destroy(new Error("Tiempo de espera agotado al contactar el televisor")));
+    req.setTimeout(timeoutMs || 4500, () => req.destroy(new Error("Tiempo de espera agotado al contactar el televisor")));
     if (body) req.write(body);
     req.end();
   });
@@ -84,12 +84,12 @@ class DesktopDlna {
   async discover() {
     const found = new Map();
     const socket = dgram.createSocket({ type: "udp4", reuseAddr: true });
-    const targets = [AVTRANSPORT, "urn:schemas-upnp-org:device:MediaRenderer:1", "ssdp:all"];
+    const targets = [AVTRANSPORT, "urn:schemas-upnp-org:device:MediaRenderer:1"];
     const messageFor = st => Buffer.from(
       "M-SEARCH * HTTP/1.1\r\n" +
       "HOST: " + SSDP_GROUP + ":" + SSDP_PORT + "\r\n" +
       'MAN: "ssdp:discover"\r\n' +
-      "MX: 2\r\n" +
+      "MX: 1\r\n" +
       "ST: " + st + "\r\n\r\n",
       "ascii"
     );
@@ -103,7 +103,7 @@ class DesktopDlna {
         try { socket.close(); } catch (_) {}
         err ? reject(err) : resolve();
       };
-      const timer = setTimeout(() => finish(), 3200);
+      const timer = setTimeout(() => finish(), 1500);
       socket.on("error", finish);
       socket.on("message", (buffer, remote) => {
         const raw = buffer.toString("utf8");
@@ -141,7 +141,7 @@ class DesktopDlna {
       const discoveredHost = String(item.address || "").toLowerCase();
       const locationHost = descriptionUrl.hostname.toLowerCase();
       if (locationHost !== discoveredHost && !locationHost.endsWith(".local")) return null;
-      const response = await httpRequest(item.location, { method: "GET", headers: { Accept: "text/xml, application/xml" } });
+      const response = await httpRequest(item.location, { method: "GET", headers: { Accept: "text/xml, application/xml" } }, null, 1800);
       if (response.statusCode < 200 || response.statusCode >= 300) return null;
       const xml = response.body;
       const allowedHosts = [descriptionUrl.hostname, discoveredHost];
@@ -186,9 +186,9 @@ class DesktopDlna {
     try { parsed = new URL(String(sourceUrl || "")); }
     catch (_) { throw new Error("No se recibió una dirección de reproducción válida."); }
     const allowedHost = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]" || parsed.hostname === "::1";
-    const allowedPath = /^\/(?:media\/|hls\/|s\/|t\/)/.test(parsed.pathname);
-    if (parsed.protocol !== "http:" || !allowedHost || !allowedPath) {
-      throw new Error("La transmisión solo puede compartir streams abiertos por el motor local de Xuper.");
+    const allowedPath = /^\/(?:media\/|hls\/|s\/|t\/|liveTs|fix)/.test(parsed.pathname);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || (allowedHost && !allowedPath)) {
+      throw new Error("La transmisión requiere una URL de reproducción válida.");
     }
     return parsed.toString();
   }
@@ -347,17 +347,24 @@ class DesktopDlna {
       return res.end();
     }
     if (stream.process) {
-      res.writeHead(409, { "Content-Type": "text/plain; charset=utf-8", Connection: "close" });
-      return res.end("This stream is already being delivered");
+      try { stream.process.stdout && stream.process.stdout.unpipe(); } catch (_) {}
+      try { stream.process.kill("SIGKILL"); } catch (_) {}
+      stream.process = null;
+    }
+    if (stream.response && !stream.response.writableEnded) {
+      try { stream.response.end(); } catch (_) {}
+      stream.response = null;
     }
     let ffmpeg;
     try {
       ffmpeg = spawn(this.ffmpegPath, [
         "-hide_banner", "-loglevel", "warning", "-nostdin",
-        "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "4",
+        "-fflags", "+nobuffer", "-fpsprobesize", "0", "-probesize", "128K", "-analyzeduration", "250000",
+        "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "2",
         "-i", stream.sourceUrl,
         "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
         "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-ac", "2",
+        "-flush_packets", "1",
         "-f", "mpegts", "-mpegts_flags", "+resend_headers+initial_discontinuity", "pipe:1"
       ], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     } catch (err) {

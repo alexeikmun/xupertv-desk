@@ -1,14 +1,15 @@
-﻿{
+{
   "name": "xupertv-3196-pc",
   "productName": "Super TV",
   "version": "3.1.97",
-  "pcVersion": "2.2.0",
+  "pcVersion": "2.6.0",
   "description": "Super TV PC Edition — Port nativo para Windows (sin celular ni emuladores, con MovieZone, TvPlus, canales de todos los países con respaldo local, gestor de APIs/M3U, perfiles de gráfica PC, HLS.js, MPEG-TS, FFmpeg y DLNA).",
   "main": "main.js",
   "license": "MIT",
   "dependencies": {
+    "ffmpeg-static": "5.3.0",
     "hls.js": "1.7.4",
     "mpegts.js": "1.8.2",
-    "ffmpeg-static": "5.3.0"
+    "shaka-player": "^5.3.7"
   }
 }

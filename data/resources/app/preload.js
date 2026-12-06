@@ -16,5 +16,8 @@ contextBridge.exposeInMainWorld("xuperDesktopInfo", Object.freeze({
   maximizeWindow: () => ipcRenderer.invoke("xuper:window:maximize"),
   getVideoProfile: () => ipcRenderer.invoke("xuper:video-profile:get"),
   setVideoProfile: payload => ipcRenderer.invoke("xuper:video-profile:set", payload),
+  saveCustomM3uPlaylist: content => ipcRenderer.invoke("xuper:m3u:save", content),
+  clearCustomM3uPlaylist: () => ipcRenderer.invoke("xuper:m3u:clear"),
+  getTvLanInfo: () => ipcRenderer.invoke("xuper:tv-lan:info"),
   relaunchApp: () => ipcRenderer.invoke("xuper:app:relaunch")
 }));

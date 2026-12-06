@@ -254,7 +254,15 @@ function parseM3uList(text, spec) {
     const line = lines[i].trim();
     if (!line) continue;
     if (line.startsWith("#EXTINF:")) {
-      const comma = line.indexOf(",");
+      let comma = -1;
+      let inQ = "";
+      for (let ci = 8; ci < line.length; ci++) {
+        const ch = line[ci];
+        if (inQ) { if (ch === inQ) inQ = ""; }
+        else if (ch === '"' || ch === "'") inQ = ch;
+        else if (ch === ",") { comma = ci; break; }
+      }
+      if (comma < 0) comma = line.lastIndexOf(",");
       const meta = comma > 0 ? line.slice(8, comma) : line.slice(8);
       const name = (comma > 0 ? line.slice(comma + 1).trim() : "") || "Canal TV";
       const logoMatch = /tvg-logo="([^"]+)"/i.exec(meta);

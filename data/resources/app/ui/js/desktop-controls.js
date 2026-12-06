@@ -667,8 +667,32 @@
         holdAudioWhileLoading(true);
       }
     }
+    function isGrowingMediaDuration() {
+      if (isRelayVod()) return true;
+      try {
+        var hls = window.__xuperHls;
+        if (hls && hls.levels && hls.levels.length) {
+          var lvl = hls.levels[hls.currentLevel >= 0 ? hls.currentLevel : 0];
+          if (lvl && lvl.details && lvl.details.live) return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+    function resetVodBarVisual() {
+      pendingDebounceTarget = null;
+      scrubbing = false;
+      window.__xuperStreamDuration = 0;
+      if (curTimeEl) curTimeEl.textContent = "00:00";
+      if (totTimeEl) totTimeEl.textContent = "--:--";
+      if (playedEl) playedEl.style.width = "0%";
+      if (thumbEl) thumbEl.style.left = "0%";
+      if (bufferedEl) bufferedEl.style.width = "0%";
+    }
+    window.__xuperResetVodBar = resetVodBarVisual;
     function getEffectiveDuration() {
-      if (liveBar && liveBar.classList.contains("is-active") && !isRelayVod()) return 0;
+      var currentPlayback = playback();
+      if ((liveBar && liveBar.classList.contains("is-active") && !isRelayVod()) ||
+          (currentPlayback && currentPlayback.isLive)) return 0;
       var parsed = parseClockSec(totTimeEl && totTimeEl.textContent);
       var streamDur = Number(window.__xuperStreamDuration || 0);
       if (isRelayVod()) {
@@ -681,7 +705,18 @@
         }
         return 0;
       }
-      if (isFinite(video.duration) && video.duration > 10 && video.duration < 86400) return video.duration;
+      var media = window.XuperDesktopMedia;
+      var safeVideoDur = isGrowingMediaDuration() ? 0 : video.duration;
+      if (media && typeof media.effectiveDuration === "function") {
+        var eff = media.effectiveDuration(
+          currentPlayback && currentPlayback.duration,
+          safeVideoDur,
+          window.__xuperStreamDuration,
+          parsed
+        );
+        if (eff > 10 && eff < 86400) return eff;
+      }
+      if (isFinite(safeVideoDur) && safeVideoDur > 10 && safeVideoDur < 86400) return safeVideoDur;
       if (parsed > 10 && parsed < 86400) return parsed;
       if (isFinite(streamDur) && streamDur > 10 && streamDur < 86400) return streamDur;
       return 0;
@@ -693,7 +728,7 @@
       var u = String(video.__xtRawSrc || video.src || (playback() && playback().url) || "");
       if (/\.m3u8(?:$|[?#])|\/liveTs\?|stream\.m3u8/i.test(u)) return false;
       if (playback() && playback().isLive) return false;
-      return isFinite(video.duration) && video.duration > 10 && video.duration < 86400;
+      return getEffectiveDuration() > 10;
     }
     function getCurrentVodTime() {
       if (pendingDebounceTarget !== null) return pendingDebounceTarget;
@@ -760,6 +795,19 @@
     var pendingDebounceTarget = null;
     function actualizarProgreso(tiempoActual, duracionTotal, fromExternal) {
       if (fromExternal && (scrubbing || pendingDebounceTarget !== null)) return pendingDebounceTarget || 0;
+      if (fromExternal) {
+        var currentPlayback = playback();
+        var media = window.XuperDesktopMedia;
+        if (media && typeof media.effectiveDuration === "function") {
+          var resolvedDuration = media.effectiveDuration(
+            currentPlayback && currentPlayback.duration,
+            isGrowingMediaDuration() ? 0 : video.duration,
+            window.__xuperStreamDuration,
+            duracionTotal
+          );
+          if (resolvedDuration > 0) duracionTotal = resolvedDuration;
+        }
+      }
       if (!isFinite(duracionTotal) || duracionTotal <= 0) return 0;
       var clamped = Math.max(0, Math.min(duracionTotal, Math.round(Number(tiempoActual) || 0)));
       var porcentaje = ((clamped / duracionTotal) * 100).toFixed(2) + "%";
@@ -830,9 +878,10 @@
     };
 
     function updateBarState() {
+      if (document.body.classList.contains("gp-vod-active")) return;
       if (!playerIsActive()) return;
       var seekable = isSeekableVod();
-      var isLiveMode = !!(liveBar && liveBar.classList.contains("is-active") && !isRelayVod());
+      var isLiveMode = !!((liveBar && liveBar.classList.contains("is-active") && !isRelayVod()) || window.__xtExternalPlayerActive === "iptv");
       var liveOnlyEls = screenPlayer.querySelectorAll(".dpb-live-only");
       for (var li = 0; li < liveOnlyEls.length; li++) {
         liveOnlyEls[li].style.display = isLiveMode ? "" : "none";
@@ -1097,6 +1146,7 @@
 
     var clickTimer = null;
     video.addEventListener("click", function (ev) {
+      if (document.body.classList.contains("gp-vod-active")) return;
       if (!playerIsActive()) return;
       var chDrawer = document.getElementById("player-channels");
       var psView = document.getElementById("player-playsetting-view");
@@ -1118,6 +1168,33 @@
     });
 
     screenPlayer.addEventListener("mousemove", showBar);
+    function fetchRelayDurationNow(tries) {
+      if (document.body.classList.contains("gp-vod-active")) return;
+      var raw = String(video.__xtRawSrc || video.src || "");
+      var relM = /127\.0\.0\.1:8795\/[st]\/([a-f0-9]+)/i.exec(raw);
+      if (!relM || !relM[1]) {
+        if (isFinite(video.duration) && video.duration > 60 && video.duration < 86400) {
+          window.__xuperStreamDuration = video.duration;
+          updateBarState();
+        }
+        return;
+      }
+      var rid = relM[1];
+      fetch("http://127.0.0.1:8795/dur/" + rid)
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (String(video.__xtRawSrc || video.src || "").indexOf(rid) < 0) return;
+          if (d && Number(d.duration) > 60 && Number(d.duration) < 86400) {
+            window.__xuperStreamDuration = Number(d.duration);
+            updateBarState();
+          } else if (tries > 0) {
+            setTimeout(function () { fetchRelayDurationNow(tries - 1); }, 1500);
+          }
+        })
+        .catch(function () {
+          if (tries > 0) setTimeout(function () { fetchRelayDurationNow(tries - 1); }, 1500);
+        });
+    }
     var lastBaseSrc = "";
     video.addEventListener("loadstart", function () {
       clearSubtitlesDuringSeek();
@@ -1128,15 +1205,26 @@
         pendingDebounceTarget = null;
         lastKnownVideoW = 0;
         lastKnownVideoH = 0;
+        window.__xuperStreamDuration = 0;
+        if (totTimeEl) totTimeEl.textContent = "--:--";
+        if (curTimeEl) curTimeEl.textContent = "00:00";
+        if (playedEl) playedEl.style.width = "0%";
+        if (thumbEl) thumbEl.style.left = "0%";
+        if (bufferedEl) bufferedEl.style.width = "0%";
         applySpeed(1);
+        setTimeout(function () { fetchRelayDurationNow(8); }, 800);
       }
     });
     video.addEventListener("seeking", clearSubtitlesDuringSeek);
     video.addEventListener("waiting", clearSubtitlesDuringSeek);
     video.addEventListener("stalled", syncVideoOverlayAndSubs);
-    video.addEventListener("loadeddata", syncVideoOverlayAndSubs);
+    video.addEventListener("loadeddata", function () {
+      syncVideoOverlayAndSubs();
+      if (!(window.__xuperStreamDuration > 60)) fetchRelayDurationNow(3);
+    });
     video.addEventListener("playing", function () {
       syncVideoOverlayAndSubs();
+      if (!(window.__xuperStreamDuration > 60)) fetchRelayDurationNow(3);
       updateBarState();
     });
     var lastBarTick = 0;
@@ -1156,7 +1244,17 @@
       lastProgTick = now;
       updateBarState();
     });
-    video.addEventListener("durationchange", updateBarState);
+    video.addEventListener("durationchange", function () {
+      if (document.body.classList.contains("gp-vod-active")) return;
+      if (!isGrowingMediaDuration() && isFinite(video.duration) && video.duration > 60 && video.duration < 86400) {
+        window.__xuperStreamDuration = video.duration;
+      }
+      updateBarState();
+    });
+    video.addEventListener("ended", function () {
+      updateBarState();
+      showBar();
+    });
     video.addEventListener("canplay", function () {
       syncVideoOverlayAndSubs();
       if (playerIsActive() && !video.paused && video.readyState >= 2) {
@@ -1362,11 +1460,18 @@
     } else if ((key === " " || key === "k") && video) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (video.paused) video.play().catch(function () {});
-      else video.pause();
+      if (document.body.classList.contains("gp-vod-active") && window.XuperGooglePlayer && typeof window.XuperGooglePlayer.togglePlay === "function") {
+        window.XuperGooglePlayer.togglePlay();
+      } else if (video.paused) {
+        window.__xuperUserPaused = false;
+        video.play().catch(function () {});
+      } else {
+        window.__xuperUserPaused = true;
+        video.pause();
+      }
     } else if ((key === "arrowleft" || key === "arrowright") && video && typeof window.__xuperSeekRelative === "function" && typeof window.__xuperIsSeekableVod === "function" && window.__xuperIsSeekableVod()) {
       var hasOverlay = false;
-      var ovIds = ["player-channels", "player-episodes", "player-playsetting-view", "player-categories", "desktop-cast-modal", "dvr-overlay", "desktop-catalog-overlay"];
+      var ovIds = ["player-channels", "player-episodes", "player-playsetting-view", "player-categories", "desktop-cast-modal", "dvr-overlay", "desktop-catalog-overlay", "xlib-overlay"];
       for (var oi = 0; oi < ovIds.length; oi++) {
         var ovEl = document.getElementById(ovIds[oi]);
         if (ovEl && (ovEl.classList.contains("is-active") || ovEl.classList.contains("is-open") || ovEl.classList.contains("is-visible"))) {
@@ -1588,7 +1693,9 @@
       }
     }
 
-    function playCatalogItem(contentId, title, poster, meta) {
+    function playCatalogItem(contentId, title, poster, metaOrDuration) {
+      var meta = (metaOrDuration && typeof metaOrDuration === "object") ? metaOrDuration : null;
+      var episodeDuration = meta ? (meta.duration || "") : metaOrDuration;
       var screenPlayer = document.getElementById("screen-player");
       var video = document.getElementById("player-video");
       var statusEl = document.getElementById("player-status");
@@ -1652,9 +1759,14 @@
             streamUrl = streamUrl + (streamUrl.indexOf("?") >= 0 ? "&" : "?") + "start=" + resumeSec;
             usedRelayStart = true;
           }
-          if (res.duration && Number(res.duration) > 10) {
-            window.__xuperStreamDuration = Number(res.duration);
-          }
+          var media = window.XuperDesktopMedia;
+          var catalogDuration = media && typeof media.durationSeconds === "function"
+            ? media.durationSeconds(episodeDuration)
+            : 0;
+          var resolvedDuration = media && typeof media.durationSeconds === "function"
+            ? media.durationSeconds(res.duration)
+            : (Number(res.duration) > 10 ? Number(res.duration) : 0);
+          window.__xuperStreamDuration = resolvedDuration || catalogDuration || 0;
           if (statusEl) statusEl.textContent = usedRelayStart ? ("Reanudando desde " + fmtTime(resumeSec) + "…") : "";
           if (usedRelayStart && statusEl) {
             setTimeout(function () {
@@ -1666,6 +1778,7 @@
             title: displayTitle || "XuperTV 3.1.96",
             isLive: false,
             isHls: /\.m3u8/i.test(streamUrl) || !!res.isHls,
+            duration: resolvedDuration || catalogDuration,
             updatedAt: Date.now()
           };
           if (window.XuperDesktopMedia) {
@@ -1800,6 +1913,7 @@
                     seasonNumber: Number(seasonNum),
                     episodeNumber: Number(ep.number),
                     episodeTitle: ep.title || ("Episodio " + ep.number),
+                    duration: ep.duration || "",
                     poster: item.poster || item.landscape || "",
                     year: item.year || "",
                     contentType: "episode",
@@ -2305,8 +2419,8 @@
     openBtn.type = "button";
     openBtn.id = "dvr-open-btn";
     openBtn.className = "dvr-open-btn";
-    openBtn.textContent = "🎬 Videoteca & 📻 Radio";
-    openBtn.title = "Catálogo extra de películas clásicas/español (Internet Archive) y Radio en vivo (20+ países)";
+    openBtn.textContent = "🎬 Videoteca · 📺 IPTV · 📻 Radio";
+    openBtn.title = "Videoteca (Internet Archive), TV Mundial (IPTV-Org + Free-TV) y Radio en vivo";
     homeScreen.appendChild(openBtn);
 
     var overlay = document.createElement("div");
@@ -2318,13 +2432,15 @@
       '<div class="dvr-panel">' +
         '<div class="dvr-header">' +
           '<div class="dvr-tabs">' +
-            '<button type="button" class="dvr-tab is-active" data-tab="videoteca">🎬 Videoteca (Cine Extra)</button>' +
-            '<button type="button" class="dvr-tab" data-tab="radio">📻 Radio en Vivo</button>' +
+            '<button type="button" class="dvr-tab is-active" data-tab="videoteca">🎬 Videoteca</button>' +
+            '<button type="button" class="dvr-tab" data-tab="xtream">📡 Xtream TV</button>' +
+            '<button type="button" class="dvr-tab" data-tab="iptv">🌍 TV Mundial</button>' +
+            '<button type="button" class="dvr-tab" data-tab="radio">📻 Radio</button>' +
           '</div>' +
           '<button type="button" class="dvr-close" id="dvr-close" aria-label="Cerrar">×</button>' +
         '</div>' +
         '<div class="dvr-toolbar">' +
-          '<input type="search" id="dvr-search" class="dvr-search" placeholder="Buscar películas o emisoras...">' +
+          '<input type="search" id="dvr-search" class="dvr-search" placeholder="Buscar películas, canales o emisoras...">' +
           '<select id="dvr-country" class="dvr-country" style="display:none">' +
             '<option value="AR">🇦🇷 Argentina</option>' +
             '<option value="PE">🇵🇪 Perú</option>' +
@@ -2336,7 +2452,73 @@
             '<option value="BR">🇧🇷 Brasil</option>' +
             '<option value="US">🇺🇸 Estados Unidos</option>' +
           '</select>' +
+          '<select id="dvr-iptv-source" class="dvr-country" style="display:none">' +
+            '<option value="ALL">🌐 Todas (IPTV-Org + Free-TV)</option>' +
+            '<option value="iptv-org">📡 IPTV-Org</option>' +
+            '<option value="free-tv">🆓 Free-TV</option>' +
+          '</select>' +
+          '<select id="dvr-iptv-country" class="dvr-country" style="display:none">' +
+            '<option value="LATAM">🌎 LatAm y España</option>' +
+            '<option value="ALL">🌍 Todo el mundo</option>' +
+            '<option value="AR">🇦🇷 Argentina</option>' +
+            '<option value="MX">🇲🇽 México</option>' +
+            '<option value="ES">🇪🇸 España</option>' +
+            '<option value="PE">🇵🇪 Perú</option>' +
+            '<option value="CO">🇨🇴 Colombia</option>' +
+            '<option value="CL">🇨🇱 Chile</option>' +
+            '<option value="UY">🇺🇾 Uruguay</option>' +
+            '<option value="US">🇺🇸 Estados Unidos</option>' +
+            '<option value="BR">🇧🇷 Brasil</option>' +
+            '<option value="GB">🇬🇧 Reino Unido</option>' +
+            '<option value="FR">🇫🇷 Francia</option>' +
+            '<option value="IT">🇮🇹 Italia</option>' +
+            '<option value="DE">🇩🇪 Alemania</option>' +
+            '<option value="JP">🇯🇵 Japón</option>' +
+          '</select>' +
+          '<select id="dvr-iptv-cat" class="dvr-country" style="display:none">' +
+            '<option value="ALL">Todas las categorías</option>' +
+            '<option value="Sports">⚽ Deportes</option>' +
+            '<option value="Movies">🎬 Películas</option>' +
+            '<option value="News">📰 Noticias</option>' +
+            '<option value="Entertainment">🎭 Entretenimiento</option>' +
+            '<option value="Music">🎵 Música</option>' +
+            '<option value="Kids">🧸 Infantil</option>' +
+            '<option value="Animation">🍥 Animación / Anime</option>' +
+            '<option value="Documentary">🌍 Documentales</option>' +
+            '<option value="General">📺 General</option>' +
+          '</select>' +
+          '<select id="dvr-xtream-kind" class="dvr-country" style="display:none">' +
+            '<option value="live">📺 TV en Vivo</option>' +
+            '<option value="vod">🎬 Películas</option>' +
+            '<option value="series">🎞️ Series</option>' +
+          '</select>' +
+          '<select id="dvr-xtream-cat" class="dvr-country" style="display:none">' +
+            '<option value="ALL">Todas las categorías</option>' +
+          '</select>' +
+          '<button type="button" id="dvr-xtream-cfg-btn" class="dvr-country" style="display:none;cursor:pointer">⚙️ Servidor</button>' +
           '<button type="button" id="dvr-go" class="dvr-go">Buscar</button>' +
+        '</div>' +
+        '<div id="dvr-xtream-cfg" class="dvr-xtream-cfg" style="display:none;flex-direction:column;gap:12px;">' +
+          '<div style="width:100%;padding:12px;border-radius:12px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.09);display:flex;flex-direction:column;gap:8px;">' +
+            '<div style="font-size:12px;font-weight:700;color:#cbd5e1;letter-spacing:.3px;">1. PEGAR ENLACE XTREAM O LISTA M3U</div>' +
+            '<textarea id="dvr-xt-link" class="dvr-search" style="width:100%;min-height:70px;resize:vertical;box-sizing:border-box;" placeholder="Pega un enlace Xtream/M3U o el texto completo de una lista M3U (#EXTM3U…)"></textarea>' +
+            '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">' +
+              '<button type="button" id="dvr-xt-clear" class="dvr-country" style="cursor:pointer;">Borrar guardado</button>' +
+              '<button type="button" id="dvr-xt-link-save" class="dvr-go">Guardar fuente</button>' +
+            '</div>' +
+          '</div>' +
+          '<div style="width:100%;padding:12px;border-radius:12px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.09);display:flex;flex-direction:column;gap:8px;">' +
+            '<div style="font-size:12px;font-weight:700;color:#cbd5e1;letter-spacing:.3px;">2. CONEXIÓN MANUAL SERVIDOR XTREAM</div>' +
+            '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;">' +
+              '<input type="text" id="dvr-xt-name" class="dvr-search" style="width:100%;box-sizing:border-box;" placeholder="Nombre (ej. Mi TV)">' +
+              '<input type="text" id="dvr-xt-server" class="dvr-search" style="width:100%;box-sizing:border-box;" placeholder="Servidor (ej. http://servidor.com:8080)">' +
+              '<input type="text" id="dvr-xt-user" class="dvr-search" style="width:100%;box-sizing:border-box;" placeholder="Usuario">' +
+              '<input type="password" id="dvr-xt-pass" class="dvr-search" style="width:100%;box-sizing:border-box;" placeholder="Contraseña">' +
+            '</div>' +
+            '<div style="display:flex;justify-content:flex-end;">' +
+              '<button type="button" id="dvr-xt-save" class="dvr-go" style="min-width:140px;">Conectar</button>' +
+            '</div>' +
+          '</div>' +
         '</div>' +
         '<div class="dvr-status" id="dvr-status">Listo</div>' +
         '<div class="dvr-body" id="dvr-body"></div>' +
@@ -2362,6 +2544,21 @@
     var statusEl = document.getElementById("dvr-status");
     var searchEl = document.getElementById("dvr-search");
     var countryEl = document.getElementById("dvr-country");
+    var iptvSourceEl = document.getElementById("dvr-iptv-source");
+    var iptvCountryEl = document.getElementById("dvr-iptv-country");
+    var iptvCatEl = document.getElementById("dvr-iptv-cat");
+    var xtKindEl = document.getElementById("dvr-xtream-kind");
+    var xtCatEl = document.getElementById("dvr-xtream-cat");
+    var xtCfgBtn = document.getElementById("dvr-xtream-cfg-btn");
+    var xtCfgBox = document.getElementById("dvr-xtream-cfg");
+    var xtNameEl = document.getElementById("dvr-xt-name");
+    var xtServerEl = document.getElementById("dvr-xt-server");
+    var xtUserEl = document.getElementById("dvr-xt-user");
+    var xtPassEl = document.getElementById("dvr-xt-pass");
+    var xtLinkEl = document.getElementById("dvr-xt-link");
+    var xtLinkSaveBtn = document.getElementById("dvr-xt-link-save");
+    var xtSaveBtn = document.getElementById("dvr-xt-save");
+    var xtClearBtn = document.getElementById("dvr-xt-clear");
     var goBtn = document.getElementById("dvr-go");
     var closeBtn = document.getElementById("dvr-close");
     var radioNowEl = document.getElementById("dvr-radio-now");
@@ -2369,6 +2566,38 @@
     var radioStopBtn = document.getElementById("dvr-radio-stop");
     var activeTab = "videoteca";
     var loadedVt = false;
+    var iptvOffset = 0;
+    var xtOffset = 0;
+    var xtCatsLoadedFor = "";
+    var reloadHomeCatalogAfterSourceSave = false;
+
+    function reloadHomeCatalog() {
+      if (!reloadHomeCatalogAfterSourceSave) return false;
+      reloadHomeCatalogAfterSourceSave = false;
+      statusEl.textContent = "Fuente conectada. Actualizando el catálogo de Inicio…";
+      window.setTimeout(function () { window.location.reload(); }, 250);
+      return true;
+    }
+
+    function getXtreamProfile() {
+      var def = { name: "", server: "", username: "", password: "" };
+      try {
+        var raw = localStorage.getItem("dvr_viewer_xtream_profile") || localStorage.getItem("super_tv_xtream_profile");
+        if (raw) {
+          var parsed = JSON.parse(raw);
+          if (parsed && parsed.server && parsed.username) return parsed;
+        }
+      } catch (_) {}
+      return def;
+    }
+    function syncXtreamInputs() {
+      var p = getXtreamProfile();
+      if (xtNameEl) xtNameEl.value = p.name || "";
+      if (xtServerEl) xtServerEl.value = p.server || "";
+      if (xtUserEl) xtUserEl.value = p.username || "";
+      if (xtPassEl) xtPassEl.value = p.password || "";
+    }
+    syncXtreamInputs();
 
     function stopRadio() {
       try { radioAudio.pause(); radioAudio.removeAttribute("src"); radioAudio.load(); } catch (_) {}
@@ -2384,7 +2613,15 @@
 
     function svcCall(method, payload) {
       var u = svcBase + "/" + method + "?q=" + encodeURIComponent(JSON.stringify(payload || {}));
-      return fetch(u).then(function (r) { return r.json(); });
+      return fetch(u).then(function (r) {
+        return r.text().then(function (text) {
+          var data;
+          try { data = text ? JSON.parse(text) : {}; }
+          catch (_) { throw new Error("El servicio local devolvió una respuesta inválida (HTTP " + r.status + ")."); }
+          if (!r.ok && !data.errorText) data.errorText = "HTTP " + r.status;
+          return data;
+        });
+      });
     }
 
     var vtPlayerActive = false;
@@ -2435,6 +2672,7 @@
         if (vodBar) vodBar.classList.add("is-active", "is-visible", "dpb-mouse-visible");
         if (titleEl) titleEl.textContent = item.title || "Videoteca";
         if (posterEl && item.poster) posterEl.src = item.poster;
+        window.__xtExternalPlayerActive = "videoteca";
         window.__xuperDesktopPlayback = {
           url: res.url,
           title: item.title || "Videoteca",
@@ -2618,14 +2856,540 @@
       });
     }
 
+    function playIptvChannel(ch) {
+      if (!ch || !ch.url) return;
+      statusEl.textContent = "⏳ Verificando señal de " + (ch.name || "canal") + "…";
+      svcCall("iptvOrgPlay", {
+        url: ch.url,
+        userAgent: ch.userAgent || "",
+        referrer: ch.referrer || ""
+      }).then(function (res) {
+        if (!res || !res.returnValue || !res.url) {
+          statusEl.textContent = "⚠️ " + ((res && res.errorText) || "Este canal no respondió. Prueba otro.");
+          return;
+        }
+        statusEl.textContent = "▶ Reproduciendo " + (ch.name || "canal");
+        stopRadio();
+        overlay.classList.remove("is-open");
+        var v = document.getElementById("player-video");
+        var sp = document.getElementById("screen-player");
+        var liveBar = document.getElementById("player-infobar");
+        var vodBar = document.getElementById("player-vod-infobar");
+        var liveName = document.querySelector(".live-info-name");
+        if (sp) {
+          document.querySelectorAll(".screen.is-active").forEach(function (s) { s.classList.remove("is-active"); });
+          sp.classList.add("is-active");
+        }
+        if (vodBar) vodBar.classList.remove("is-active", "is-visible", "dpb-mouse-visible");
+        if (liveBar) { liveBar.classList.remove("is-active", "is-visible", "dpb-mouse-visible"); liveBar.innerHTML = ""; }
+        if (liveName) liveName.textContent = (ch.name || "TV Mundial") + (ch.country ? " (" + ch.country + ")" : "");
+        var pStatus = document.getElementById("player-status");
+        if (pStatus) { pStatus.textContent = "Conectando con " + (ch.name || "canal") + "…"; pStatus.style.display = "block"; }
+        window.__xtExternalPlayerActive = "iptv";
+        if (window.__xtIptvWatchdog) { clearTimeout(window.__xtIptvWatchdog); window.__xtIptvWatchdog = null; }
+        if (v) {
+          v.classList.add("is-active");
+          v.style.background = "#000";
+          var onReady = function () {
+            if (window.__xtIptvWatchdog) { clearTimeout(window.__xtIptvWatchdog); window.__xtIptvWatchdog = null; }
+            if (pStatus) { pStatus.textContent = ""; pStatus.style.display = ""; }
+            v.removeEventListener("playing", onReady);
+            v.removeEventListener("loadeddata", onReady);
+          };
+          v.addEventListener("playing", onReady);
+          v.addEventListener("loadeddata", onReady);
+          window.__xtIptvWatchdog = setTimeout(function () {
+            window.__xtIptvWatchdog = null;
+            if (window.__xtExternalPlayerActive === "iptv" && v.readyState < 2) {
+              v.removeEventListener("playing", onReady);
+              v.removeEventListener("loadeddata", onReady);
+              if (pStatus) { pStatus.textContent = ""; pStatus.style.display = ""; }
+              exitExternalPlayer();
+              statusEl.textContent = "⚠️ " + (ch.name || "El canal") + " no cargó video a tiempo. Prueba otro canal.";
+            }
+          }, 10000);
+          if (window.XuperDesktopMedia) {
+            window.XuperDesktopMedia.load(v, res.proxyPath || res.url, {
+              isHls: !!res.isHls || /\.m3u8(?:$|[?#])/i.test(res.proxyPath || res.url),
+              isLive: true,
+              mime: res.mime || "",
+              onError: function (message) {
+                if (pStatus) {
+                  pStatus.textContent = "⚠️ " + message;
+                  pStatus.style.display = "block";
+                }
+              }
+            });
+          } else {
+            v.src = res.url;
+            v.load();
+            v.play().catch(function () {});
+          }
+        }
+      }).catch(function (err) {
+        statusEl.textContent = "⚠️ Error al verificar canal: " + (err && err.message || err);
+      });
+    }
+
+    function loadIptv(query, append) {
+      if (!append) {
+        iptvOffset = 0;
+        statusEl.textContent = "Cargando canales de TV Mundial (IPTV-Org + Free-TV)…";
+      } else {
+        statusEl.textContent = "Cargando más canales…";
+      }
+      var reqPayload = {
+        query: query || "",
+        source: iptvSourceEl ? iptvSourceEl.value : "ALL",
+        country: iptvCountryEl ? iptvCountryEl.value : "LATAM",
+        category: iptvCatEl ? iptvCatEl.value : "ALL",
+        offset: iptvOffset,
+        limit: 60
+      };
+      svcCall("iptvOrgChannels", reqPayload).then(function (res) {
+        if (!res || !res.returnValue) {
+          statusEl.textContent = (res && res.errorText) || "No se pudo cargar la lista IPTV.";
+          return;
+        }
+        var list = res.channels || [];
+        var wrap;
+        if (!append) {
+          bodyEl.innerHTML = "";
+          wrap = document.createElement("div");
+          wrap.className = "dvr-iptv-grid";
+          wrap.id = "dvr-iptv-grid";
+          bodyEl.appendChild(wrap);
+        } else {
+          wrap = document.getElementById("dvr-iptv-grid");
+          if (!wrap) {
+            wrap = document.createElement("div");
+            wrap.className = "dvr-iptv-grid";
+            wrap.id = "dvr-iptv-grid";
+            bodyEl.appendChild(wrap);
+          }
+          var oldMore = document.getElementById("dvr-iptv-more");
+          if (oldMore) oldMore.remove();
+        }
+        if (!list.length && !append) {
+          statusEl.textContent = "Sin canales para ese filtro. Prueba cambiar país a 'Todo el mundo' o quitar la categoría.";
+          return;
+        }
+        iptvOffset += list.length;
+        var sc = res.sourceCounts || {};
+        statusEl.textContent =
+          "Mostrando " + iptvOffset + " de " + (res.total || iptvOffset) + " canales " +
+          "(Total global: " + (res.totalAll || 0) + " · IPTV-Org: " + (sc["iptv-org"] || 0) + " · Free-TV: " + (sc["free-tv"] || 0) + ")";
+
+        list.forEach(function (ch) {
+          var card = document.createElement("button");
+          card.type = "button";
+          card.className = "dvr-iptv-card";
+          var logoHtml = ch.logo
+            ? '<img class="dvr-iptv-logo" loading="lazy" src="' + ch.logo.replace(/"/g, "&quot;") + '" alt="" onerror="this.style.display=\'none\'">'
+            : '<div class="dvr-iptv-logo-fallback">📺</div>';
+          card.innerHTML =
+            '<div class="dvr-iptv-logo-wrap">' + logoHtml + '</div>' +
+            '<div class="dvr-iptv-info">' +
+              '<div class="dvr-iptv-name"></div>' +
+              '<div class="dvr-iptv-meta"></div>' +
+            '</div>';
+          card.querySelector(".dvr-iptv-name").textContent = ch.name || "Canal IPTV";
+          var srcBadge = ch.source === "free-tv" ? "Free-TV" : "IPTV-Org";
+          card.querySelector(".dvr-iptv-meta").textContent =
+            [ch.country || "INT", (ch.group || "General").split(";")[0], srcBadge].filter(Boolean).join(" · ");
+          card.addEventListener("click", function () { playIptvChannel(ch); });
+          wrap.appendChild(card);
+        });
+
+        if (res.hasMore) {
+          var moreBtn = document.createElement("button");
+          moreBtn.type = "button";
+          moreBtn.id = "dvr-iptv-more";
+          moreBtn.className = "dvr-iptv-more";
+          moreBtn.textContent = "Cargar más canales (" + (res.total - iptvOffset) + " restantes)";
+          moreBtn.addEventListener("click", function () { loadIptv(searchEl.value.trim(), true); });
+          bodyEl.appendChild(moreBtn);
+        }
+      }).catch(function (err) {
+        statusEl.textContent = "Error cargando IPTV: " + (err && err.message || err);
+      });
+    }
+
+    function playXtreamItem(kind, item) {
+      if (!item || !item.id) return;
+      var prof = getXtreamProfile();
+      statusEl.textContent = "⏳ Conectando con " + (item.name || item.title || "contenido") + "…";
+      svcCall("xtreamPlay", {
+        server: prof.server,
+        username: prof.username,
+        password: prof.password,
+        kind: kind,
+        streamId: item.id,
+        ext: item.ext || (kind === "live" ? "m3u8" : "mp4"),
+        directSource: item.directSource || item.direct_source || item.url || "",
+        name: item.name || item.title || ""
+      }).then(function (res) {
+        if (!res || !res.returnValue || !res.url) {
+          statusEl.textContent = "⚠️ " + ((res && res.errorText) || "No se pudo reproducir este contenido.");
+          return;
+        }
+        statusEl.textContent = "▶ Reproduciendo " + (item.name || item.title || "Xtream");
+        stopRadio();
+        overlay.classList.remove("is-open");
+        var streamUrl = kind === "live" ? (res.proxyPath || res.url) : res.url;
+        var v = document.getElementById("player-video");
+        var sp = document.getElementById("screen-player");
+        var liveBar = document.getElementById("player-infobar");
+        var vodBar = document.getElementById("player-vod-infobar");
+        var titleEl = document.getElementById("vod-infobar-title");
+        var posterEl = document.getElementById("vod-infobar-poster");
+        if (sp) {
+          document.querySelectorAll(".screen.is-active").forEach(function (s) { s.classList.remove("is-active"); });
+          sp.classList.add("is-active");
+        }
+        if (kind === "live") {
+          if (vodBar) vodBar.classList.remove("is-active", "is-visible", "dpb-mouse-visible");
+          if (liveBar) { liveBar.classList.remove("is-active", "is-visible", "dpb-mouse-visible"); liveBar.innerHTML = ""; }
+          window.__xtExternalPlayerActive = "iptv";
+        } else {
+          if (liveBar) { liveBar.classList.remove("is-active", "is-visible", "dpb-mouse-visible"); liveBar.innerHTML = ""; }
+          if (vodBar) vodBar.classList.add("is-active", "is-visible", "dpb-mouse-visible");
+          if (titleEl) titleEl.textContent = item.name || item.title || "Xtream";
+          if (posterEl && item.logo) posterEl.src = item.logo;
+          window.__xtExternalPlayerActive = "videoteca";
+        }
+        if (v) {
+          v.classList.add("is-active");
+          v.style.background = "#000";
+          if (kind === "live" && window.XuperDesktopMedia) {
+            window.XuperDesktopMedia.load(v, streamUrl, {
+              isHls: !!res.isHls || /\.m3u8(?:$|[?#])/i.test(streamUrl),
+              isLive: true,
+              mime: res.mime || "",
+              onError: function (message) { statusEl.textContent = "⚠️ " + message; }
+            });
+          } else {
+            if (window.XuperDesktopMedia) window.XuperDesktopMedia.stop(v);
+            v.src = streamUrl;
+            v.load();
+            v.play().catch(function () {});
+          }
+        }
+        var media = window.XuperDesktopMedia;
+        var catalogDuration = media && typeof media.durationSeconds === "function"
+          ? media.durationSeconds(item.duration)
+          : 0;
+        var resolvedDuration = media && typeof media.durationSeconds === "function"
+          ? media.durationSeconds(res.duration)
+          : 0;
+        window.__xuperStreamDuration = 0;
+        window.__xuperDesktopPlayback = {
+          url: streamUrl,
+          title: item.name || item.title || "Xtream",
+          isLive: kind === "live",
+          isHls: !!res.isHls || /\.m3u8(?:$|[?#])/i.test(streamUrl),
+          duration: kind === "live" ? 0 : (resolvedDuration || catalogDuration),
+          updatedAt: Date.now()
+        };
+      }).catch(function (err) {
+        statusEl.textContent = "⚠️ Error al reproducir: " + (err && err.message || err);
+      });
+    }
+
+    function openXtreamSeries(item) {
+      var prof = getXtreamProfile();
+      statusEl.textContent = "Cargando capítulos de " + (item.name || "serie") + "…";
+      svcCall("xtreamSeriesInfo", {
+        server: prof.server,
+        username: prof.username,
+        password: prof.password,
+        seriesId: item.id
+      }).then(function (res) {
+        if (!res || !res.returnValue) {
+          statusEl.textContent = "⚠️ " + ((res && res.errorText) || "No se pudieron cargar los capítulos.");
+          return;
+        }
+        var seasons = res.seasons || [];
+        bodyEl.innerHTML = "";
+        var backBtn = document.createElement("button");
+        backBtn.type = "button";
+        backBtn.className = "dvr-go";
+        backBtn.style.marginBottom = "14px";
+        backBtn.textContent = "← Volver a Series";
+        backBtn.addEventListener("click", function () { loadXtream(searchEl.value.trim(), false); });
+        bodyEl.appendChild(backBtn);
+        if (!seasons.length) {
+          statusEl.textContent = "Esta serie no tiene capítulos listados.";
+          return;
+        }
+        statusEl.textContent = (item.name || "Serie") + " · " + seasons.length + " temporada(s)";
+        seasons.forEach(function (sea) {
+          var sec = document.createElement("div");
+          sec.className = "dvr-section";
+          var h = document.createElement("div");
+          h.className = "dvr-section-title";
+          h.textContent = "Temporada " + sea.season;
+          sec.appendChild(h);
+          var listEl = document.createElement("div");
+          listEl.className = "dvr-iptv-grid";
+          (sea.episodes || []).forEach(function (ep) {
+            var card = document.createElement("button");
+            card.type = "button";
+            card.className = "dvr-iptv-card";
+            card.innerHTML =
+              '<div class="dvr-iptv-logo-wrap"><div class="dvr-iptv-logo-fallback">▶</div></div>' +
+              '<div class="dvr-iptv-info"><div class="dvr-iptv-name"></div><div class="dvr-iptv-meta"></div></div>';
+            card.querySelector(".dvr-iptv-name").textContent = ep.title || ("Capítulo " + ep.episodeNum);
+            card.querySelector(".dvr-iptv-meta").textContent = "T" + sea.season + " · E" + (ep.episodeNum || "?") + " · " + (ep.ext || "mp4").toUpperCase();
+            card.addEventListener("click", function () {
+              playXtreamItem("series", { id: ep.id, name: (item.name || "Serie") + " - " + (ep.title || ("Cap " + ep.episodeNum)), ext: ep.ext, directSource: ep.directSource || ep.direct_source || ep.url || "", logo: ep.logo || item.logo, duration: ep.duration });
+            });
+            listEl.appendChild(card);
+          });
+          sec.appendChild(listEl);
+          bodyEl.appendChild(sec);
+        });
+      }).catch(function (err) {
+        statusEl.textContent = "⚠️ Error cargando serie: " + (err && err.message || err);
+      });
+    }
+
+    function getCustomM3uUrl() {
+      try {
+        if (localStorage.getItem("dvr_viewer_active_source") !== "m3u") return "";
+        return localStorage.getItem("dvr_viewer_custom_m3u") || "";
+      } catch (_) { return ""; }
+    }
+    function hasSavedCustomM3u() {
+      try {
+        return localStorage.getItem("dvr_viewer_active_source") === "m3u" &&
+          localStorage.getItem("dvr_viewer_custom_m3u_mode") === "saved";
+      } catch (_) { return false; }
+    }
+
+    /* Acepta enlaces Xtream/M3U y texto M3U pegado directamente. */
+    function parseUserLink(raw) {
+      var text = String(raw || "").trim();
+      if (/^#EXTM3U\b/i.test(text.replace(/^\uFEFF?\s*/, ""))) {
+        if (!/#EXTINF:/i.test(text)) return { error: "La lista pegada no contiene entradas #EXTINF." };
+        if (text.length > 5 * 1024 * 1024) return { error: "La lista pegada supera el límite de 5 MB." };
+        return { type: "m3u-content", content: text };
+      }
+      if (!/^https?:\/\//i.test(text)) return { error: "El enlace debe empezar con http:// o https://" };
+      var u;
+      try { u = new URL(text); } catch (_) { return { error: "El enlace no es válido." }; }
+      var user = u.searchParams.get("username");
+      var pass = u.searchParams.get("password");
+      if (user && pass && /\/(?:get|player_api)\.php$/i.test(u.pathname)) {
+        return { type: "xtream", profile: { name: u.hostname, server: u.origin, username: user, password: pass } };
+      }
+      return { type: "m3u", url: text };
+    }
+
+    function loadCustomM3u(query, append) {
+      var listUrl = getCustomM3uUrl();
+      var source = hasSavedCustomM3u() ? { saved: true } : { url: listUrl };
+      if (!append) {
+        iptvOffset = 0;
+        statusEl.textContent = "Leyendo tu lista guardada…";
+      }
+      svcCall("iptvCustomChannels", Object.assign(source, { query: query || "", offset: iptvOffset, limit: 60 })).then(function (res) {
+        if (!res || !res.returnValue) {
+          reloadHomeCatalogAfterSourceSave = false;
+          statusEl.textContent = "⚠️ " + ((res && res.errorText) || "No se pudo leer la lista.");
+          return;
+        }
+        if (reloadHomeCatalog()) return;
+        var list = res.channels || [];
+        var wrap = append ? document.getElementById("dvr-custom-grid") : null;
+        if (!wrap) {
+          bodyEl.innerHTML = "";
+          wrap = document.createElement("div");
+          wrap.className = "dvr-iptv-grid";
+          wrap.id = "dvr-custom-grid";
+          bodyEl.appendChild(wrap);
+        }
+        var oldMore = document.getElementById("dvr-custom-more");
+        if (oldMore) oldMore.remove();
+        if (!list.length && !append) { statusEl.textContent = "Sin canales para esa búsqueda."; return; }
+        iptvOffset += list.length;
+        statusEl.textContent = "Mi lista · " + iptvOffset + " de " + (res.total || iptvOffset) + " canales (total " + (res.totalAll || 0) + ")";
+        list.forEach(function (ch) {
+          var card = document.createElement("button");
+          card.type = "button";
+          card.className = "dvr-iptv-card";
+          var logoHtml = ch.logo
+            ? '<img class="dvr-iptv-logo" loading="lazy" src="' + ch.logo.replace(/"/g, "&quot;") + '" alt="" onerror="this.style.display=\'none\'">'
+            : '<div class="dvr-iptv-logo-fallback">📺</div>';
+          card.innerHTML = '<div class="dvr-iptv-logo-wrap">' + logoHtml + '</div><div class="dvr-iptv-info"><div class="dvr-iptv-name"></div><div class="dvr-iptv-meta"></div></div>';
+          card.querySelector(".dvr-iptv-name").textContent = ch.name || "Canal";
+          card.querySelector(".dvr-iptv-meta").textContent = (ch.group || "General").split(";")[0];
+          card.addEventListener("click", function () { playIptvChannel(ch); });
+          wrap.appendChild(card);
+        });
+        if (res.hasMore) {
+          var more = document.createElement("button");
+          more.type = "button";
+          more.id = "dvr-custom-more";
+          more.className = "dvr-iptv-more";
+          more.textContent = "Cargar más (" + (res.total - iptvOffset) + " restantes)";
+          more.addEventListener("click", function () { loadCustomM3u(searchEl.value.trim(), true); });
+          bodyEl.appendChild(more);
+        }
+      }).catch(function (err) {
+        reloadHomeCatalogAfterSourceSave = false;
+        statusEl.textContent = "⚠️ Error leyendo la lista: " + (err && err.message || err);
+      });
+    }
+
+    function loadXtream(query, append) {
+      if (getCustomM3uUrl() || hasSavedCustomM3u()) { loadCustomM3u(query, append); return; }
+      var prof = getXtreamProfile();
+      if (!prof.server || !prof.username || !prof.password) {
+        if (xtCfgBox) xtCfgBox.style.display = "";
+        bodyEl.innerHTML = "";
+        statusEl.textContent = "Ingresa los datos de tu servidor Xtream Codes estándar arriba y presiona Conectar.";
+        return;
+      }
+      var kind = xtKindEl ? xtKindEl.value : "live";
+      var catId = xtCatEl ? xtCatEl.value : "ALL";
+      if (!append) {
+        xtOffset = 0;
+        statusEl.textContent = "Conectando con " + (prof.name || prof.server) + "…";
+      } else {
+        statusEl.textContent = "Cargando más contenido…";
+      }
+      try {
+        console.warn("[xtream] svcBase=" + String(svcBase).replace(/(https?:\/\/[^/]+)\/.*$/, "$1/<token>") + " server=" + prof.server + " kind=" + kind + " cat=" + catId);
+      } catch (_) {}
+      svcCall("xtreamCatalog", {
+        server: prof.server,
+        username: prof.username,
+        password: prof.password,
+        kind: kind,
+        categoryId: catId,
+        query: query || "",
+        offset: xtOffset,
+        limit: 60
+      }).then(function (res) {
+        try { console.warn("[xtream] respuesta", res && res.returnValue, res && res.errorText, res && res.total); } catch (_) {}
+        if (!res || !res.returnValue) {
+          reloadHomeCatalogAfterSourceSave = false;
+          statusEl.textContent = "⚠️ " + ((res && res.errorText) || "No se pudo conectar con el servidor Xtream.");
+          return;
+        }
+        if (reloadHomeCatalog()) return;
+        var catKey = prof.server + "|" + prof.username + "|" + kind;
+        if (xtCatEl && xtCatsLoadedFor !== catKey && Array.isArray(res.categories)) {
+          xtCatsLoadedFor = catKey;
+          xtCatEl.innerHTML = '<option value="ALL">Todas las categorías (' + res.categories.length + ')</option>';
+          res.categories.forEach(function (c) {
+            var opt = document.createElement("option");
+            opt.value = c.id;
+            opt.textContent = kind === "live"
+              ? c.name
+              : String(c.name || "").replace(/^[\s★☆⭐️]+/, "").trim();
+            xtCatEl.appendChild(opt);
+          });
+          xtCatEl.value = catId || "ALL";
+        }
+        var list = res.items || [];
+        var wrap;
+        var isPosterGrid = (kind === "vod" || kind === "series");
+        if (!append) {
+          bodyEl.innerHTML = "";
+          wrap = document.createElement("div");
+          wrap.className = isPosterGrid ? "dvr-grid" : "dvr-iptv-grid";
+          wrap.id = "dvr-xt-grid";
+          bodyEl.appendChild(wrap);
+        } else {
+          wrap = document.getElementById("dvr-xt-grid");
+          if (!wrap) {
+            wrap = document.createElement("div");
+            wrap.className = isPosterGrid ? "dvr-grid" : "dvr-iptv-grid";
+            wrap.id = "dvr-xt-grid";
+            bodyEl.appendChild(wrap);
+          }
+          var oldMore = document.getElementById("dvr-xt-more");
+          if (oldMore) oldMore.remove();
+        }
+        if (!list.length && !append) {
+          statusEl.textContent = "Sin resultados en " + (prof.name || prof.server) + ".";
+          return;
+        }
+        xtOffset += list.length;
+        var labelKind = kind === "vod" ? "películas" : (kind === "series" ? "series" : "canales en vivo");
+        statusEl.textContent = (prof.name || prof.server) + " · Mostrando " + xtOffset + " de " + (res.total || xtOffset) + " " + labelKind + " (Total: " + (res.totalAll || 0) + ")";
+
+        list.forEach(function (it) {
+          if (isPosterGrid) {
+            var card = document.createElement("button");
+            card.type = "button";
+            card.className = "dvr-card";
+            card.innerHTML =
+              '<img class="dvr-poster" loading="lazy" src="' + (it.logo || "").replace(/"/g, "&quot;") + '" alt="" onerror="this.style.opacity=\'0.2\'">' +
+              '<div class="dvr-card-title"></div>' +
+              '<div class="dvr-card-meta"></div>';
+            card.querySelector(".dvr-card-title").textContent = it.name || "Sin título";
+            card.querySelector(".dvr-card-meta").textContent = it.categoryName || (kind === "series" ? "Serie" : "Película");
+            card.addEventListener("click", function () {
+              if (kind === "series") openXtreamSeries(it);
+              else playXtreamItem("vod", it);
+            });
+            wrap.appendChild(card);
+          } else {
+            var chCard = document.createElement("button");
+            chCard.type = "button";
+            chCard.className = "dvr-iptv-card";
+            var logoHtml = it.logo
+              ? '<img class="dvr-iptv-logo" loading="lazy" src="' + it.logo.replace(/"/g, "&quot;") + '" alt="" onerror="this.style.display=\'none\'">'
+              : '<div class="dvr-iptv-logo-fallback">📺</div>';
+            chCard.innerHTML =
+              '<div class="dvr-iptv-logo-wrap">' + logoHtml + '</div>' +
+              '<div class="dvr-iptv-info"><div class="dvr-iptv-name"></div><div class="dvr-iptv-meta"></div></div>';
+            chCard.querySelector(".dvr-iptv-name").textContent = it.name || "Canal";
+            chCard.querySelector(".dvr-iptv-meta").textContent = (it.categoryName || "En vivo") + (it.directSource ? " · ▶" : "");
+            chCard.addEventListener("click", function () { playXtreamItem("live", it); });
+            wrap.appendChild(chCard);
+          }
+        });
+
+        if (res.hasMore) {
+          var moreBtn = document.createElement("button");
+          moreBtn.type = "button";
+          moreBtn.id = "dvr-xt-more";
+          moreBtn.className = "dvr-iptv-more";
+          moreBtn.textContent = "Cargar más (" + (res.total - xtOffset) + " restantes)";
+          moreBtn.addEventListener("click", function () { loadXtream(searchEl.value.trim(), true); });
+          bodyEl.appendChild(moreBtn);
+        }
+      }).catch(function (err) {
+        reloadHomeCatalogAfterSourceSave = false;
+        statusEl.textContent = "⚠️ Error conectando con Xtream: " + (err && err.message || err);
+      });
+    }
+
     function switchTab(tab) {
       activeTab = tab;
       overlay.querySelectorAll(".dvr-tab").forEach(function (b) {
         b.classList.toggle("is-active", b.getAttribute("data-tab") === tab);
       });
       countryEl.style.display = tab === "radio" ? "" : "none";
-      searchEl.placeholder = tab === "radio" ? "Buscar emisora (rock, noticias, cumbia...)" : "Buscar película clásica o en español...";
+      if (iptvSourceEl) iptvSourceEl.style.display = tab === "iptv" ? "" : "none";
+      if (iptvCountryEl) iptvCountryEl.style.display = tab === "iptv" ? "" : "none";
+      if (iptvCatEl) iptvCatEl.style.display = tab === "iptv" ? "" : "none";
+      if (xtKindEl) xtKindEl.style.display = tab === "xtream" ? "" : "none";
+      if (xtCatEl) xtCatEl.style.display = tab === "xtream" ? "" : "none";
+      if (xtCfgBtn) xtCfgBtn.style.display = tab === "xtream" ? "" : "none";
+      if (xtCfgBox && tab !== "xtream") xtCfgBox.style.display = "none";
+      searchEl.placeholder =
+        tab === "radio" ? "Buscar emisora (rock, noticias, cumbia...)" :
+        tab === "iptv" ? "Buscar canal (ESPN, noticias, cine, anime, música...)" :
+        tab === "xtream" ? "Buscar en tu servidor Xtream (canales, películas, series...)" :
+        "Buscar película clásica o en español...";
       if (tab === "radio") loadRadio(searchEl.value.trim());
+      else if (tab === "iptv") loadIptv(searchEl.value.trim(), false);
+      else if (tab === "xtream") loadXtream(searchEl.value.trim(), false);
       else if (!loadedVt || searchEl.value.trim()) loadVideoteca(searchEl.value.trim());
     }
 
@@ -2634,9 +3398,116 @@
     });
     goBtn.addEventListener("click", function () {
       if (activeTab === "radio") loadRadio(searchEl.value.trim());
+      else if (activeTab === "iptv") loadIptv(searchEl.value.trim(), false);
+      else if (activeTab === "xtream") loadXtream(searchEl.value.trim(), false);
       else loadVideoteca(searchEl.value.trim());
     });
     countryEl.addEventListener("change", function () { if (activeTab === "radio") loadRadio(searchEl.value.trim()); });
+    if (iptvSourceEl) iptvSourceEl.addEventListener("change", function () { if (activeTab === "iptv") loadIptv(searchEl.value.trim(), false); });
+    if (iptvCountryEl) iptvCountryEl.addEventListener("change", function () { if (activeTab === "iptv") loadIptv(searchEl.value.trim(), false); });
+    if (iptvCatEl) iptvCatEl.addEventListener("change", function () { if (activeTab === "iptv") loadIptv(searchEl.value.trim(), false); });
+    if (xtKindEl) xtKindEl.addEventListener("change", function () {
+      if (xtCatEl) xtCatEl.value = "ALL";
+      xtCatsLoadedFor = "";
+      if (activeTab === "xtream") loadXtream(searchEl.value.trim(), false);
+    });
+    if (xtCatEl) xtCatEl.addEventListener("change", function () { if (activeTab === "xtream") loadXtream(searchEl.value.trim(), false); });
+    if (xtCfgBtn && xtCfgBox) xtCfgBtn.addEventListener("click", function () {
+      xtCfgBox.style.display = xtCfgBox.style.display === "none" ? "" : "none";
+    });
+    if (xtLinkSaveBtn) xtLinkSaveBtn.addEventListener("click", function () {
+      var parsed = parseUserLink(xtLinkEl && xtLinkEl.value);
+      if (parsed.error) { statusEl.textContent = "⚠️ " + parsed.error; return; }
+      if (parsed.type === "m3u-content") {
+        var savePlaylist = desktop.saveCustomM3uPlaylist;
+        if (typeof savePlaylist !== "function") {
+          statusEl.textContent = "⚠️ No se pudo guardar la lista en este equipo.";
+          return;
+        }
+        statusEl.textContent = "Guardando lista M3U en este PC…";
+        savePlaylist(parsed.content).then(function () {
+          try {
+            localStorage.removeItem("dvr_viewer_custom_m3u");
+            localStorage.setItem("dvr_viewer_custom_m3u_mode", "saved");
+            localStorage.setItem("dvr_viewer_active_source", "m3u");
+          } catch (err) {
+            statusEl.textContent = "⚠️ No se pudo guardar la selección de la lista: " + (err && err.message || err);
+            return;
+          }
+          syncXtreamInputs();
+          if (xtLinkEl) xtLinkEl.value = "";
+          xtCatsLoadedFor = "";
+          if (xtCatEl) xtCatEl.value = "ALL";
+          if (xtCfgBox) xtCfgBox.style.display = "none";
+          statusEl.textContent = "✅ Lista M3U lista para ver aquí (no modifica el catálogo principal).";
+          loadXtream(searchEl.value.trim(), false);
+        }).catch(function (err) {
+          statusEl.textContent = "⚠️ No se pudo guardar la lista: " + (err && err.message || err);
+        });
+        return;
+      }
+      try {
+        if (parsed.type === "xtream") {
+          localStorage.setItem("dvr_viewer_xtream_profile", JSON.stringify(parsed.profile));
+          localStorage.setItem("dvr_viewer_active_source", "xtream");
+        } else {
+          localStorage.setItem("dvr_viewer_custom_m3u", parsed.url);
+          localStorage.removeItem("dvr_viewer_custom_m3u_mode");
+          localStorage.setItem("dvr_viewer_active_source", "m3u");
+        }
+      } catch (err) {
+        statusEl.textContent = "⚠️ No se pudo guardar el enlace: " + (err && err.message || err);
+        return;
+      }
+      syncXtreamInputs();
+      if (xtLinkEl) xtLinkEl.value = "";
+      xtCatsLoadedFor = "";
+      if (xtCatEl) xtCatEl.value = "ALL";
+      if (xtCfgBox) xtCfgBox.style.display = "none";
+      statusEl.textContent = parsed.type === "xtream" ? "✅ Servidor listo para ver aquí (" + parsed.profile.server + ")." : "✅ Lista M3U lista para ver aquí.";
+      loadXtream(searchEl.value.trim(), false);
+    });
+    if (xtClearBtn) xtClearBtn.addEventListener("click", function () {
+      var clearPlaylist = desktop.clearCustomM3uPlaylist;
+      var cleared = typeof clearPlaylist === "function" ? clearPlaylist() : Promise.reject(new Error("No se pudo borrar el archivo M3U guardado."));
+      cleared.then(function () {
+        try {
+          localStorage.removeItem("dvr_viewer_xtream_profile");
+          localStorage.removeItem("dvr_viewer_custom_m3u");
+          localStorage.removeItem("dvr_viewer_custom_m3u_mode");
+          localStorage.removeItem("dvr_viewer_active_source");
+        } catch (err) {
+          statusEl.textContent = "⚠️ No se pudo borrar la configuración: " + (err && err.message || err);
+          return;
+        }
+        syncXtreamInputs();
+        xtCatsLoadedFor = "";
+        bodyEl.innerHTML = "";
+        statusEl.textContent = "Datos del visor borrados (el catálogo principal no se modificó).";
+      }).catch(function (err) {
+        statusEl.textContent = "⚠️ No se pudo borrar la lista guardada: " + (err && err.message || err);
+      });
+    });
+    if (xtSaveBtn) xtSaveBtn.addEventListener("click", function () {
+      var nextProf = {
+        name: (xtNameEl && xtNameEl.value.trim()) || "Mi Servidor TV",
+        server: (xtServerEl && xtServerEl.value.trim()) || "",
+        username: (xtUserEl && xtUserEl.value.trim()) || "",
+        password: (xtPassEl && xtPassEl.value.trim()) || ""
+      };
+      if (!nextProf.server || !nextProf.username || !nextProf.password) {
+        statusEl.textContent = "⚠️ Completa servidor, usuario y contraseña.";
+        return;
+      }
+      try { localStorage.setItem("dvr_viewer_xtream_profile", JSON.stringify(nextProf)); localStorage.setItem("dvr_viewer_active_source", "xtream"); } catch (err) {
+        statusEl.textContent = "⚠️ No se pudo guardar el perfil: " + (err && err.message || err);
+        return;
+      }
+      xtCatsLoadedFor = "";
+      if (xtCatEl) xtCatEl.value = "ALL";
+      if (xtCfgBox) xtCfgBox.style.display = "none";
+      loadXtream(searchEl.value.trim(), false);
+    });
     searchEl.addEventListener("keydown", function (ev) {
       if (ev.key === "Enter") { ev.preventDefault(); goBtn.click(); }
     });
@@ -2647,6 +3518,57 @@
     });
     closeBtn.addEventListener("click", function () { overlay.classList.remove("is-open"); });
     overlay.addEventListener("click", function (ev) { if (ev.target === overlay) overlay.classList.remove("is-open"); });
+
+    function exitExternalPlayer() {
+      if (!window.__xtExternalPlayerActive) return false;
+      if (window.__xtIptvWatchdog) { clearTimeout(window.__xtIptvWatchdog); window.__xtIptvWatchdog = null; }
+      var pStatus = document.getElementById("player-status");
+      if (pStatus) { pStatus.textContent = ""; pStatus.style.display = ""; }
+      var prevMode = window.__xtExternalPlayerActive;
+      window.__xtExternalPlayerActive = "";
+      var v = document.getElementById("player-video");
+      if (v) {
+        try { if (window.XuperDesktopMedia) window.XuperDesktopMedia.stop(v); } catch (_) {}
+        try { v.pause(); } catch (_) {}
+        try { v.removeAttribute("src"); v.load(); } catch (_) {}
+        v.classList.remove("is-active");
+      }
+      var vodBar = document.getElementById("player-vod-infobar");
+      var liveBar = document.getElementById("player-infobar");
+      if (vodBar) vodBar.classList.remove("is-active", "is-visible", "dpb-mouse-visible");
+      if (liveBar) liveBar.classList.remove("is-active", "is-visible", "dpb-mouse-visible");
+      var sp = document.getElementById("screen-player");
+      var hs = document.getElementById("screen-home");
+      if (sp) sp.classList.remove("is-active");
+      if (hs) hs.classList.add("is-active");
+      if (window.xuperDesktopInfo && window.xuperDesktopInfo.getFullscreenState && window.xuperDesktopInfo.toggleFullscreen) {
+        window.xuperDesktopInfo.getFullscreenState().then(function (isFs) {
+          if (isFs) window.xuperDesktopInfo.toggleFullscreen();
+        }).catch(function () {});
+      }
+      if (prevMode === "iptv" || prevMode === "videoteca") {
+        overlay.classList.add("is-open");
+      }
+      return true;
+    }
+
+    window.addEventListener("keydown", function (ev) {
+      var isEsc = ev.key === "Escape" || ev.keyCode === 27;
+      var isBack = ev.key === "Backspace" || ev.keyCode === 8 || ev.keyCode === 461;
+      if (isEsc || isBack) {
+        if (window.__xtExternalPlayerActive) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          exitExternalPlayer();
+          return;
+        }
+        if (isEsc && overlay.classList.contains("is-open")) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          overlay.classList.remove("is-open");
+        }
+      }
+    }, true);
   }
 
   function mountThemeSwitcher() {
@@ -2750,7 +3672,7 @@
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
-        var closeBtn = activeModal.querySelector("#dvr-close, #dcat-close, .desktop-cast-close, [aria-label='Cerrar']");
+        var closeBtn = activeModal.querySelector("#dvr-close, #dcat-close, #xlib-close, .desktop-cast-close, [aria-label='Cerrar']");
         if (closeBtn) closeBtn.click();
         else activeModal.classList.remove("is-open", "is-visible");
         return;
@@ -2763,6 +3685,58 @@
     }, true);
   }
 
+  function mountRailDragScroll() {
+    if (window.__stvRailDragMounted) return;
+    window.__stvRailDragMounted = true;
+    var drag = null;
+    var suppressClickUntil = 0;
+
+    document.addEventListener("dragstart", function (ev) {
+      if (ev.target && ev.target.closest && ev.target.closest(".catalog-rail")) {
+        ev.preventDefault();
+      }
+    }, true);
+
+    document.addEventListener("pointerdown", function (ev) {
+      if (ev.button && ev.button !== 0) return;
+      var rail = ev.target && ev.target.closest ? ev.target.closest(".catalog-rail") : null;
+      if (!rail) return;
+      drag = { el: rail, id: ev.pointerId, startX: ev.clientX, startScroll: rail.scrollLeft, moved: false };
+    }, true);
+
+    window.addEventListener("pointermove", function (ev) {
+      if (!drag || (drag.id != null && ev.pointerId !== drag.id)) return;
+      var dx = ev.clientX - drag.startX;
+      if (!drag.moved && Math.abs(dx) > 5) {
+        drag.moved = true;
+        drag.el.classList.add("is-dragging");
+      }
+      if (drag.moved) {
+        drag.el.scrollLeft = drag.startScroll - dx;
+      }
+    }, true);
+
+    function endDrag() {
+      if (!drag) return;
+      var el = drag.el;
+      if (drag.moved) {
+        suppressClickUntil = Date.now() + 180;
+        try { el.dispatchEvent(new Event("scroll")); } catch (_) {}
+      }
+      el.classList.remove("is-dragging");
+      drag = null;
+    }
+    window.addEventListener("pointerup", endDrag, true);
+    window.addEventListener("pointercancel", endDrag, true);
+
+    document.addEventListener("click", function (ev) {
+      if (Date.now() < suppressClickUntil) {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+      }
+    }, true);
+  }
+
   function initDesktopEnhancements() {
     mountDesktopPlayerBar();
     mountFullCatalogBrowser();
@@ -2771,6 +3745,7 @@
     mountVideotecaAndRadio();
     mountThemeSwitcher();
     mountModalKeyGuard();
+    mountRailDragScroll();
     fixChannelLogos();
     optimizePosterLoading();
     if (typeof MutationObserver !== "undefined") {

@@ -48,6 +48,7 @@
     if (!s && el.querySelector) {
       var child = el.querySelector("source[src]");
       if (child) s = child.getAttribute("src") || "";
+      if (s && isBlobUrl(s)) s = "";
     }
     return stripWebOsMediaOption(s);
   }
@@ -59,7 +60,7 @@
     var titleEl = document.getElementById("vod-infobar-title") || document.querySelector(".live-info-name");
     var title = (titleEl && titleEl.textContent && titleEl.textContent.trim()) || "XuperTV 3.1.97";
     var liveBar = document.getElementById("player-infobar");
-    var isLiveNow = !!(liveBar && liveBar.classList.contains("is-active"));
+    var isLiveNow = !!(liveBar && liveBar.classList.contains("is-active")) || window.__xtExternalPlayerActive === "iptv";
     window.__xuperDesktopPlayback = {
       url: url,
       title: title,
@@ -108,6 +109,7 @@
       set: function (val) {
         var raw = String(val == null ? "" : val).trim();
         if (isBlobUrl(raw) || this.__xtInternalReset) {
+          if (isBlobUrl(raw)) this.__xtPendingUrl = "";
           return srcDesc.set.call(this, raw);
         }
         var str = stripWebOsMediaOption(raw);
@@ -118,8 +120,11 @@
             var totEl = document.getElementById("vod-time-total");
             var totM = String(totEl && totEl.textContent || "").trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
             var totSec = totM ? (totM[3] != null ? (Number(totM[1]) * 3600 + Number(totM[2]) * 60 + Number(totM[3])) : (Number(totM[1]) * 60 + Number(totM[2]))) : 0;
-            if (stVal > 0 && ((totSec > 180 && stVal >= totSec - 15) || stVal > 21600)) {
+            if (stVal > 21600) {
               uSan.searchParams.delete("start");
+              str = uSan.toString();
+            } else if (stVal > 0 && totSec > 180 && stVal >= totSec - 3) {
+              uSan.searchParams.set("start", String(Math.max(0, Math.floor(totSec - 3))));
               str = uSan.toString();
             }
           } catch (_) {}
@@ -166,15 +171,16 @@
   HTMLMediaElement.prototype.load = function () {
     if (this.__xtInDesktopLoad) return origLoad.apply(this, arguments);
     var url = this.__xtPendingUrl || extractSourceUrl(this);
-    if (url && (isHlsUrl(url) || isTsUrl(url)) && window.XuperDesktopMedia) {
+    if (url && !isBlobUrl(url) && (isHlsUrl(url) || isTsUrl(url)) && window.XuperDesktopMedia) {
       dispatchDesktopLoad(this, url);
       return;
     }
+    if (isBlobUrl(this.__xtPendingUrl)) this.__xtPendingUrl = "";
     return origLoad.apply(this, arguments);
   };
 
   HTMLMediaElement.prototype.play = function () {
-    if (this.__xtPendingUrl && window.XuperDesktopMedia && !this.__xtInDesktopLoad) {
+    if (this.__xtPendingUrl && !isBlobUrl(this.__xtPendingUrl) && window.XuperDesktopMedia && !this.__xtInDesktopLoad) {
       dispatchDesktopLoad(this, this.__xtPendingUrl);
     }
     return origPlay.apply(this, arguments);

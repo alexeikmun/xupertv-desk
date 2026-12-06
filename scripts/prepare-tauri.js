@@ -17,13 +17,14 @@ const onlySidecar = args.has("--sidecar-only");
 
 function ensureAppDeps() {
   const hls = path.join(appDir, "node_modules", "hls.js", "dist", "hls.min.js");
+  const shaka = path.join(appDir, "node_modules", "shaka-player", "dist", "shaka-player.compiled.js");
   const ffmpeg = path.join(appDir, "node_modules", "ffmpeg-static", "ffmpeg.exe");
-  if (!fs.existsSync(hls) || !fs.existsSync(ffmpeg)) {
+  if (!fs.existsSync(hls) || !fs.existsSync(shaka) || !fs.existsSync(ffmpeg)) {
     console.log("[prepare] installing app runtime deps with pnpm...");
     execFileSync(
       process.platform === "win32" ? "pnpm.cmd" : "pnpm",
       ["install", "--no-lockfile", "--config.node-linker=hoisted", "--config.dangerously-allow-all-builds=true"],
-      { cwd: appDir, stdio: "inherit" }
+      { cwd: appDir, stdio: "inherit", shell: process.platform === "win32" }
     );
   }
 }
@@ -49,6 +50,10 @@ function buildFrontend() {
   });
   const vendorDir = path.join(distDir, "vendor");
   fs.mkdirSync(vendorDir, { recursive: true });
+  fs.copyFileSync(
+    path.join(appDir, "node_modules", "shaka-player", "dist", "shaka-player.compiled.js"),
+    path.join(vendorDir, "shaka-player.compiled.js")
+  );
   fs.copyFileSync(
     path.join(appDir, "node_modules", "hls.js", "dist", "hls.min.js"),
     path.join(vendorDir, "hls.min.js")

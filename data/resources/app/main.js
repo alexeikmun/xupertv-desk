@@ -1,8 +1,9 @@
 "use strict";
-const { app, BrowserWindow, dialog, shell, ipcMain, screen } = require("electron");
+const { app, BrowserWindow, dialog, shell, ipcMain, screen, nativeImage } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const http = require("node:http");
+const os = require("node:os");
 const crypto = require("node:crypto");
 
 const VALID_VIDEO_PROFILES = ["auto", "nvidia", "amd_intel", "opengl", "low_end"];
@@ -157,7 +158,7 @@ else {
       backgroundColor: "#000000",
       title: "Super TV para Windows",
       autoHideMenuBar: true,
-      icon: path.join(__dirname, "build", "icon.ico"),
+      icon: nativeImage.createEmpty(),
       webPreferences: {
         preload: path.join(__dirname, "preload.js"),
         nodeIntegration: false,
@@ -300,6 +301,127 @@ else {
         if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("No autorizado");
         const saved = writeVideoProfile(payload && payload.profile);
         return { ok: true, active: activeVideoProfile, saved, needsRestart: saved !== activeVideoProfile };
+      });
+      let tvLanServer = null;
+      let tvLanPort = 0;
+      function getLanIps() {
+        const out = [];
+        const ifaces = os.networkInterfaces();
+        for (const entries of Object.values(ifaces)) {
+          for (const it of entries || []) {
+            if (!it || it.internal || (it.family !== "IPv4" && it.family !== 4)) continue;
+            if (/^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(it.address)) out.push(it.address);
+          }
+        }
+        return out;
+      }
+      function ensureTvLanServer() {
+        if (tvLanServer && tvLanPort) return Promise.resolve(tvLanPort);
+        const uiRoot = path.join(__dirname, "ui");
+        const nmRoot = path.join(__dirname, "node_modules");
+        const MIME = {
+          ".html": "text/html; charset=utf-8",
+          ".js": "application/javascript; charset=utf-8",
+          ".css": "text/css; charset=utf-8",
+          ".json": "application/json; charset=utf-8",
+          ".png": "image/png",
+          ".jpg": "image/jpeg",
+          ".jpeg": "image/jpeg",
+          ".svg": "image/svg+xml",
+          ".ico": "image/x-icon",
+          ".woff2": "font/woff2"
+        };
+        return new Promise((resolve, reject) => {
+          const srv = http.createServer((req, res) => {
+            const remoteIp = String((req.socket && req.socket.remoteAddress) || "").replace(/^::ffff:/, "");
+            const isLanClient = !remoteIp || remoteIp === "127.0.0.1" || remoteIp === "::1" || /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(remoteIp);
+            if (!isLanClient) { res.writeHead(403); return res.end("LAN only"); }
+            const rawUrl = String(req.url || "/");
+            const pathname = rawUrl.split("?")[0];
+            if (pathname.startsWith("/_api/")) {
+              const targetPath = rawUrl.slice(5);
+              const hostHdr = String(req.headers.host || "").split(":")[0] || (getLanIps()[0] || "127.0.0.1");
+              const up = http.request({ hostname: "127.0.0.1", port: Number(process.env.XUPER_SERVICE_PORT) || 8915, path: targetPath, method: req.method, headers: { Accept: "*/*" } }, r => {
+                const chunks = [];
+                r.on("data", c => chunks.push(c));
+                r.on("end", () => {
+                  let body = Buffer.concat(chunks);
+                  const ct = String(r.headers["content-type"] || "");
+                  if (/json|text/i.test(ct)) {
+                    let txt = body.toString("utf8");
+                    txt = txt.replace(/http:\/\/127\.0\.0\.1:8795/g, "http://" + hostHdr + ":" + tvLanPort + "/_relay");
+                    txt = txt.replace(/http:\/\/127\.0\.0\.1:(\d+)\//g, "http://" + hostHdr + ":" + tvLanPort + "/_port/$1/");
+                    body = Buffer.from(txt, "utf8");
+                  }
+                  res.writeHead(r.statusCode || 200, { "Content-Type": ct || "application/json", "Access-Control-Allow-Origin": "*" });
+                  res.end(body);
+                });
+              });
+              up.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end("service error"); });
+              up.end();
+              return;
+            }
+            if (pathname.startsWith("/_relay/")) {
+              const targetPath = rawUrl.slice(7);
+              const up = http.request({ hostname: "127.0.0.1", port: Number(process.env.XUPER_RELAY_PORT) || 8795, path: targetPath, method: req.method, headers: req.headers.range ? { Range: req.headers.range } : {} }, r => {
+                res.writeHead(r.statusCode || 200, r.headers);
+                r.pipe(res);
+              });
+              up.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+              req.on("close", () => { try { up.abort(); } catch (_) {} });
+              up.end();
+              return;
+            }
+            const portM = /^\/_port\/(\d+)(\/.*)$/.exec(rawUrl);
+            if (portM) {
+              const pNum = Number(portM[1]);
+              if (pNum >= 1024 && pNum <= 65535) {
+                const up = http.request({ hostname: "127.0.0.1", port: pNum, path: portM[2], method: req.method, headers: req.headers.range ? { Range: req.headers.range } : {} }, r => {
+                  res.writeHead(r.statusCode || 200, r.headers);
+                  r.pipe(res);
+                });
+                up.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+                req.on("close", () => { try { up.abort(); } catch (_) {} });
+                up.end();
+                return;
+              }
+            }
+            let filePath;
+            if (pathname.startsWith("/node_modules/")) {
+              filePath = path.resolve(nmRoot, pathname.slice("/node_modules/".length));
+              if (!filePath.startsWith(nmRoot + path.sep)) { res.writeHead(403); return res.end(); }
+            } else {
+              const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+              filePath = path.resolve(uiRoot, rel);
+              if (!filePath.startsWith(uiRoot + path.sep)) { res.writeHead(403); return res.end(); }
+            }
+            fs.readFile(filePath, (err, buf) => {
+              if (err) { res.writeHead(404); return res.end("Not found"); }
+              const ext = path.extname(filePath).toLowerCase();
+              if (ext === ".html") {
+                const hostHdr = String(req.headers.host || "").split(":")[0] || (getLanIps()[0] || "127.0.0.1");
+                const inject = '<script>window.xuperDesktopInfo=window.xuperDesktopInfo||{platform:"tv-web",serviceUrl:"http://' + hostHdr + ':' + tvLanPort + '/_api",appVersion:"3.1.96"};window.XUPERTV_API=window.XUPERTV_API||{};window.XUPERTV_API.devServiceUrl="http://' + hostHdr + ':' + tvLanPort + '/_api";</script>';
+                const html = buf.toString("utf8").replace("<head>", "<head>" + inject).replace(/\.\.\/node_modules\//g, "/node_modules/");
+                res.writeHead(200, { "Content-Type": MIME[ext] || "text/html; charset=utf-8" });
+                return res.end(html);
+              }
+              res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
+              res.end(buf);
+            });
+          });
+          srv.on("error", reject);
+          srv.listen(8920, "0.0.0.0", () => {
+            tvLanServer = srv;
+            tvLanPort = srv.address().port;
+            resolve(tvLanPort);
+          });
+        });
+      }
+      ipcMain.handle("xuper:tv-lan:info", async event => {
+        if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("No autorizado");
+        const port = await ensureTvLanServer();
+        const ips = getLanIps();
+        return { ok: true, port, ips, url: ips.length ? ("http://" + ips[0] + ":" + port) : ("http://127.0.0.1:" + port) };
       });
       ipcMain.handle("xuper:app:relaunch", event => {
         if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("No autorizado");

@@ -483,12 +483,36 @@ function forward(e, t, r, n) {
             var nextUrl = urlmod.resolve(r.url || "", String(o.headers.location));
             o.resume();
             p();
+            /* Cachear el destino 302 en streams en vivo para evitar doble hop en cada refresh HLS */
+            if (r.isLive && tokens[n] && (r === tokens[n] || r._fromToken)) {
+              tokens[n]._redirUrl = nextUrl;
+              tokens[n]._redirAt = Date.now();
+            }
             var redirTarget = Object.assign({}, r, {
               _redirects: (r._redirects || 0) + 1,
+              _fromToken: !!(r === tokens[n] || r._fromToken),
               url: nextUrl,
               resolvedIp: ""
             });
             return forward(e, t, redirTarget, n);
+          }
+          if (stCode >= 400 && r._usingRedir && tokens[n]) {
+            tokens[n]._redirUrl = "";
+            tokens[n]._redirAt = 0;
+            o.resume();
+            p();
+            return forward(e, t, tokens[n], n);
+          }
+          if (
+            (502 === stCode || 503 === stCode || 504 === stCode) &&
+            !t.headersSent &&
+            !e._upstreamStatusRetry
+          ) {
+            e._upstreamStatusRetry = !0;
+            e._freshSocketRetry = !0;
+            o.resume();
+            p();
+            return forward(e, t, r, n);
           }
           if (
             !r._maskSni &&
@@ -578,7 +602,7 @@ function forward(e, t, r, n) {
           try {
             c.socket.setNoDelay(!0);
           } catch (e) {}
-        (c.setTimeout(15e3, function () {
+        (c.setTimeout(r.isLive ? 7500 : 15e3, function () {
           /* Antes, un CDN con la IP filtrada se quedaba 25 s colgado y luego
              devolvía 504 sin probar nada más. Ahora el tiempo agotado entra
              en la misma cadena de rescate que un error de conexión. */
@@ -593,6 +617,12 @@ function forward(e, t, r, n) {
             (stats.errors++,
               (stats.lastError = String((o && (o.code || o.message)) || "error")),
               (stats.lastAt = Date.now()));
+            if (r && r._usingRedir && !t.headersSent && tokens[n]) {
+              tokens[n]._redirUrl = "";
+              tokens[n]._redirAt = 0;
+              p();
+              return forward(e, t, tokens[n], n);
+            }
             if (r && r.url) {
               var s = urlmod.parse(r.url).hostname,
                 a = dnsx.cached(s);
@@ -629,11 +659,14 @@ function forward(e, t, r, n) {
                 p(),
                 forward(e, t, r, n)
               );
+            var retryParsed = r && r.url ? urlmod.parse(r.url) : null;
+            var hasExplicitHttpPort = !!(retryParsed && "http:" === retryParsed.protocol && retryParsed.port && "443" !== String(retryParsed.port));
             if (
               !t.headersSent &&
               r &&
               !r._retriedProtocol &&
-              /^https?:\/\//i.test(r.url || "")
+              /^https?:\/\//i.test(r.url || "") &&
+              !hasExplicitHttpPort
             )
               return (
                 (r._retriedProtocol = !0),
@@ -865,6 +898,29 @@ function handler(e, t) {
       }),
       void t.end("expired")
     );
+  if (c.isLive && /^stream\.ts$/i.test(u) && /\.m3u8(?:$|[?#])/i.test(c.url || "") && Array.isArray(c.backupUrls)) {
+    for (var bi = 0; bi < c.backupUrls.length; bi++) {
+      var bk = c.backupUrls[bi];
+      var bkUrl = bk && "string" === typeof bk ? bk : (bk && bk.url);
+      if (bkUrl && /\.ts(?:$|[?#])/i.test(bkUrl)) {
+        var tsTarget = Object.assign({}, c, {
+          url: bkUrl,
+          headers: (bk && bk.headers) || c.headers,
+          _redirUrl: "",
+          _redirAt: 0
+        });
+        return forward(e, t, tsTarget, l);
+      }
+    }
+  }
+  if (c.isLive && c._redirUrl && (Date.now() - (c._redirAt || 0)) < 60000) {
+    var cachedRedirTarget = Object.assign({}, c, {
+      url: c._redirUrl,
+      resolvedIp: "",
+      _usingRedir: !0
+    });
+    return forward(e, t, cachedRedirTarget, l);
+  }
   c.isLive || -1 !== c.url.indexOf(".m3u8") || -1 === u.indexOf(".m3u8")
     ? forward(e, t, c, l)
     : sendVirtualHls(e, t, l, c);

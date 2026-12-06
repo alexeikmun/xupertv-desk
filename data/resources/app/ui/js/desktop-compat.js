@@ -27,4 +27,10 @@
     },
     platformBack: window.PalmSystem.platformBack
   };
+  // app.js usa firstFocusable() en el diálogo de actualización, pero no lo define.
+  if (typeof window.firstFocusable !== "function") {
+    window.firstFocusable = function () {
+      return document.querySelector('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+    };
+  }
 })();
