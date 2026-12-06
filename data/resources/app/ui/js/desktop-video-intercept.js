@@ -78,10 +78,20 @@
     }
   }
 
+  function isRelayUrl(u, pathPrefix) {
+    if (!u) return false;
+    var relayBase = (window.xuperDesktopInfo && window.xuperDesktopInfo.relayUrl) || "http://127.0.0.1:8795";
+    var m = /^http:\/\/127\.0\.0\.1:(\d+)\/(.*)$/i.exec(u);
+    if (!m) return false;
+    var expectedPort = (/:(\d+)/.exec(relayBase) || [])[1] || "8795";
+    if (m[1] !== expectedPort && m[1] !== "8795") return false;
+    return pathPrefix ? pathPrefix.test("/" + m[2]) : true;
+  }
+
   Element.prototype.setAttribute = function (name, val) {
     if ((this instanceof HTMLMediaElement || this instanceof HTMLSourceElement) && String(name).toLowerCase() === "src") {
       val = stripWebOsMediaOption(val);
-      if (window.__xtFixVideoActive && val && /^http:\/\/127\.0\.0\.1:8795\/s\//i.test(val) && !/[?&]h264=1(?:&|$)/i.test(val)) {
+      if (window.__xtFixVideoActive && isRelayUrl(val, /^\/s\//i) && !/[?&]h264=1(?:&|$)/i.test(val)) {
         val += (val.indexOf("?") >= 0 ? "&" : "?") + "h264=1";
       }
     }
@@ -101,7 +111,7 @@
           return srcDesc.set.call(this, raw);
         }
         var str = stripWebOsMediaOption(raw);
-        if (str && /:8795\/(?:[st]\/|fix\?)/.test(str)) {
+        if (isRelayUrl(str, /^\/(?:[st]\/|fix\?)/i)) {
           try {
             var uSan = new URL(str);
             var stVal = Number(uSan.searchParams.get("start") || 0);
@@ -114,7 +124,7 @@
             }
           } catch (_) {}
         }
-        if (window.__xtFixVideoActive && str && /^http:\/\/127\.0\.0\.1:8795\/s\//i.test(str) && !/[?&]h264=1(?:&|$)/i.test(str)) {
+        if (window.__xtFixVideoActive && isRelayUrl(str, /^\/s\//i) && !/[?&]h264=1(?:&|$)/i.test(str)) {
           str += (str.indexOf("?") >= 0 ? "&" : "?") + "h264=1";
         }
         this.__xtRawSrc = str;

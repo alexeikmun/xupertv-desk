@@ -7,8 +7,10 @@ var path = require('path');
 var urlmod = require('url');
 var dnsx = require('./dnsx');
 var spawn = require('child_process').spawn;
+var relay = require('./ffmpeg-relay');
 var FFMPEG = process.env.XUPER_FFMPEG_PATH ||
-  (process.platform === 'win32' ? path.join(__dirname, '..', 'bin', 'ffmpeg.exe') : '/usr/bin/ffmpeg');
+  (relay && typeof relay.path === 'function' && relay.path()) ||
+  (process.platform === 'win32' ? 'ffmpeg.exe' : '/usr/bin/ffmpeg');
 var MAX_ENTRIES = 100;
 var MAX_PROBES = 2;
 var DEADLINE_MS = 8000;

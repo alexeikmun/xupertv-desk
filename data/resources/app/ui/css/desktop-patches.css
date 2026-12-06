@@ -1808,6 +1808,9 @@ body.perf-low-end *::after {
   background: radial-gradient(circle at 50% 42%, #13254a 0%, #0b1326 42%, #080c14 82%) !important;
   background-image: radial-gradient(circle at 50% 42%, #13254a 0%, #0b1326 42%, #080c14 82%) !important;
 }
+#screen-welcome:not(.is-active) * {
+  animation: none !important;
+}
 .welcome-mascot {
   position: absolute;
   left: 50%;

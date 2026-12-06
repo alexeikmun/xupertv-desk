@@ -7,6 +7,7 @@
     "build:frontend": "node scripts/prepare-tauri.js --frontend-only",
     "build:sidecar": "node scripts/prepare-tauri.js --sidecar-only",
     "prepare:tauri": "node scripts/prepare-tauri.js",
+    "test": "node scripts/smoke-test.js",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build"

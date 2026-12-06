@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, LogicalSize, Manager, PhysicalSize, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, LogicalSize, Manager, PhysicalSize, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_opener::OpenerExt;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -21,14 +22,28 @@ struct AppState {
     sidecar: Mutex<Option<Child>>,
 }
 
+fn shutdown_sidecar(sidecar: &Mutex<Option<Child>>) {
+    if let Ok(mut guard) = sidecar.lock() {
+        if let Some(mut child) = guard.take() {
+            // Close stdin pipe first so sidecar receives EOF and checkpoints SQLite cleanly
+            drop(child.stdin.take());
+            let deadline = Instant::now() + Duration::from_millis(600);
+            while Instant::now() < deadline {
+                match child.try_wait() {
+                    Ok(Some(_)) => return,
+                    Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+                    Err(_) => break,
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 impl Drop for AppState {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.sidecar.lock() {
-            if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
+        shutdown_sidecar(&self.sidecar);
     }
 }
 
@@ -89,7 +104,7 @@ fn read_video_profile(user_data_dir: &PathBuf) -> String {
             }
         }
     }
-    "nvidia".to_string()
+    "auto".to_string()
 }
 
 fn write_video_profile(user_data_dir: &PathBuf, profile: &str) -> String {
@@ -128,7 +143,7 @@ fn save_window_config(user_data_dir: &PathBuf, cfg: &WindowConfig) {
 }
 
 fn browser_args_for_profile(profile: &str) -> String {
-    let base = "--autoplay-policy=no-user-gesture-required --disable-renderer-backgrounding --disable-background-timer-throttling";
+    let base = "--disk-cache-size=134217728 --autoplay-policy=no-user-gesture-required --disable-renderer-backgrounding --disable-background-timer-throttling";
     match profile {
         "nvidia" | "amd_intel" => format!("{base} --use-angle=d3d11 --enable-gpu-compositing --enable-accelerated-video-decode --enable-features=D3D11VideoDecoder"),
         "opengl" => format!("{base} --use-angle=gl --enable-gpu-compositing --enable-accelerated-video-decode"),
@@ -165,12 +180,25 @@ fn resolve_resource_paths(app: &AppHandle) -> (PathBuf, PathBuf, PathBuf) {
     )
 }
 
+fn parse_ready_ports(line: &str) -> (u16, u16) {
+    let mut svc_port = 8915u16;
+    let mut relay_port = 8795u16;
+    for part in line.split_whitespace() {
+        if let Some(v) = part.strip_prefix("servicePort=") {
+            if let Ok(p) = v.parse::<u16>() { svc_port = p; }
+        } else if let Some(v) = part.strip_prefix("relayPort=") {
+            if let Ok(p) = v.parse::<u16>() { relay_port = p; }
+        }
+    }
+    (svc_port, relay_port)
+}
+
 fn spawn_sidecar(
     app: &AppHandle,
     user_data_dir: &PathBuf,
     api_token: &str,
     video_profile: &str,
-) -> Result<Child, String> {
+) -> Result<(Child, u16, u16), String> {
     let (sidecar_exe, ffmpeg_exe, service_dir) = resolve_resource_paths(app);
     let mut cmd = Command::new(&sidecar_exe);
     cmd.env("XUPER_USERDATA_DIR", user_data_dir)
@@ -196,31 +224,40 @@ fn spawn_sidecar(
         .spawn()
         .map_err(|e| format!("Failed to launch sidecar {:?}: {e}", sidecar_exe))?;
 
-    // Wait briefly for XUPER_SIDECAR_READY on stdout without blocking forever
+    let mut ports = (8915u16, 8795u16);
     if let Some(stdout) = child.stdout.take() {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
                 if line.contains("XUPER_SIDECAR_READY") {
-                    let _ = tx.send(());
+                    let _ = tx.send(parse_ready_ports(&line));
                     break;
                 }
             }
         });
-        let _ = rx.recv_timeout(Duration::from_secs(6));
+        match rx.recv_timeout(Duration::from_secs(8)) {
+            Ok(p) => ports = p,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("El servicio local no respondió a tiempo al iniciar.".to_string());
+            }
+        }
     }
 
-    Ok(child)
+    Ok((child, ports.0, ports.1))
 }
 
-fn build_init_script(service_url: &str) -> String {
+fn build_init_script(service_url: &str, relay_url: &str) -> String {
     let escaped_url = serde_json::to_string(service_url).unwrap_or_else(|_| "\"http://127.0.0.1:8915\"".to_string());
+    let escaped_relay = serde_json::to_string(relay_url).unwrap_or_else(|_| "\"http://127.0.0.1:8795\"".to_string());
     format!(
         r#"(function () {{
   "use strict";
   if (window.xuperDesktopInfo) return;
   var serviceUrl = {escaped_url};
+  var relayUrl = {escaped_relay};
   function invokeCmd(cmd, args) {{
     if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === "function") {{
       return window.__TAURI_INTERNALS__.invoke(cmd, args || {{}});
@@ -237,6 +274,7 @@ fn build_init_script(service_url: &str) -> String {
   window.xuperDesktopInfo = Object.freeze({{
     platform: "windows",
     serviceUrl: serviceUrl,
+    relayUrl: relayUrl,
     appVersion: "3.1.96",
     baseXuperVersion: "3.1.96",
     discoverDlnaDevices: function () {{
@@ -428,15 +466,18 @@ pub fn run() {
             let active_profile = read_video_profile(&user_data_dir);
             let win_cfg = read_window_config(&user_data_dir);
             let api_token = generate_hex_token();
-            let service_url = format!("http://127.0.0.1:8915/{api_token}");
 
-            let child = spawn_sidecar(app.handle(), &user_data_dir, &api_token, &active_profile)
+            let (child, svc_port, relay_port) = spawn_sidecar(app.handle(), &user_data_dir, &api_token, &active_profile)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            let service_url = format!("http://127.0.0.1:{svc_port}/{api_token}");
+            let relay_url = format!("http://127.0.0.1:{relay_port}");
 
             let log_line = format!(
-                "[SuperTV-Tauri] sidecar listo en {} ms (perfil={})\n",
+                "[SuperTV-Tauri] sidecar listo en {} ms (perfil={}, api={}, relay={})\n",
                 started.elapsed().as_millis(),
-                active_profile
+                active_profile,
+                svc_port,
+                relay_port
             );
             let _ = fs::OpenOptions::new()
                 .create(true)
@@ -451,7 +492,8 @@ pub fn run() {
             });
 
             let browser_args = browser_args_for_profile(&active_profile);
-            let init_script = build_init_script(&service_url);
+            let init_script = build_init_script(&service_url, &relay_url);
+            let nav_handle = app.handle().clone();
 
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Xuper TV")
@@ -461,7 +503,42 @@ pub fn run() {
                 .visible(true)
                 .additional_browser_args(&browser_args)
                 .initialization_script(&init_script)
+                .on_navigation(move |url| {
+                    let s = url.as_str();
+                    if url.scheme() == "tauri"
+                        || url.host_str() == Some("tauri.localhost")
+                        || s == "about:blank"
+                    {
+                        return true;
+                    }
+                    if url.scheme() == "http" || url.scheme() == "https" {
+                        let _ = nav_handle.opener().open_url(s, None::<&str>);
+                    }
+                    false
+                })
                 .build()?;
+
+            let close_win = win.clone();
+            let close_dir = user_data_dir.clone();
+            win.on_window_event(move |event| {
+                if let WindowEvent::CloseRequested { .. } = event {
+                    let is_max = close_win.is_maximized().unwrap_or(false);
+                    let is_fs = close_win.is_fullscreen().unwrap_or(false);
+                    let mut cfg = read_window_config(&close_dir);
+                    cfg.maximized = is_max;
+                    if !is_max && !is_fs {
+                        if let (Ok(sz), Ok(scale)) = (close_win.inner_size(), close_win.scale_factor()) {
+                            let w = ((sz.width as f64) / scale).round() as u32;
+                            let h = ((sz.height as f64) / scale).round() as u32;
+                            if w >= 960 && h >= 540 {
+                                cfg.width = w;
+                                cfg.height = h;
+                            }
+                        }
+                    }
+                    save_window_config(&close_dir, &cfg);
+                }
+            });
 
             let _ = win.set_focus();
             Ok(())
@@ -474,12 +551,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
             if let Some(state) = app_handle.try_state::<AppState>() {
-                if let Ok(mut guard) = state.sidecar.lock() {
-                    if let Some(mut child) = guard.take() {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    }
-                }
+                shutdown_sidecar(&state.sidecar);
             }
         }
     });

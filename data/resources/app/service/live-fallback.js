@@ -29,13 +29,10 @@ function loadCustomSources() {
 function saveCustomSources(list) {
   const safe = Array.isArray(list) ? list : [];
   const payload = JSON.stringify({ updatedAt: Date.now(), sources: safe }, null, 2);
-  const targets = USER_CUSTOM_FILE === BUNDLED_CUSTOM_FILE ? [BUNDLED_CUSTOM_FILE] : [USER_CUSTOM_FILE, BUNDLED_CUSTOM_FILE];
-  for (const file of targets) {
-    try {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, payload, "utf8");
-    } catch (_) {}
-  }
+  try {
+    fs.mkdirSync(path.dirname(USER_CUSTOM_FILE), { recursive: true });
+    fs.writeFileSync(USER_CUSTOM_FILE, payload, "utf8");
+  } catch (_) {}
 }
 
 function makeBadgeDataUri(name) {

@@ -1,5 +1,13 @@
 (function () {
   "use strict";
+  function escHtml(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
   /* One-time migration: ensure PC starts in Modo Fluido + 1080p (never 4K) */
   try {
     if (!localStorage.getItem("xuper_pc_defaults_smooth_1080_v1")) {
@@ -434,6 +442,7 @@
       '<button type="button" class="dpb-btn dpb-play" id="dpb-play" title="Pausa / Reproducir (Espacio)">❚❚</button>' +
       '<button type="button" class="dpb-btn" id="dpb-fwd" title="Adelantar 10s (→)">+10s ↻</button>' +
       '<button type="button" class="dpb-btn dpb-subs" id="dpb-subs" title="Subtítulos en español (CC)">CC Español</button>' +
+      '<button type="button" class="dpb-btn dpb-fav" id="dpb-fav" title="Añadir o quitar de Favoritos">☆</button>' +
       '<div class="dpb-speed-wrap" id="dpb-speed-wrap">' +
         '<button type="button" class="dpb-btn dpb-speed" id="dpb-speed" title="Elegir velocidad de reproducción ([ / ])">⚡ 1× ▾</button>' +
         '<div class="dpb-speed-menu" id="dpb-speed-menu">' +
@@ -591,16 +600,29 @@
       if (!m) return 0;
       return m[3] != null ? (Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])) : (Number(m[1]) * 60 + Number(m[2]));
     }
+    function isRelayUrl(u) {
+      if (!u) return false;
+      var s = String(u);
+      var m = /^http:\/\/127\.0\.0\.1:(\d+)\/(?:[st]\/|fix\?)/i.exec(s);
+      if (!m) return false;
+      var relayBase = (window.xuperDesktopInfo && window.xuperDesktopInfo.relayUrl) || "http://127.0.0.1:8795";
+      var expectedPort = (/:(\d+)/.exec(relayBase) || [])[1] || "8795";
+      return m[1] === expectedPort || m[1] === "8795";
+    }
     function isRelayVod() {
       var u = String(video.__xtRawSrc || video.src || (playback() && playback().url) || "");
-      return /:8795\/(?:[st]\/|fix\?)/.test(u);
+      return isRelayUrl(u);
     }
-    function getRelayStartOffset() {
+    function getRawRelayStart() {
       var u = String(video.__xtRawSrc || video.src || "");
       var m = /[?&]start=(\d+)/.exec(u);
-      var st = m ? Math.max(0, parseInt(m[1], 10) || 0) : 0;
+      return m ? Math.max(0, parseInt(m[1], 10) || 0) : 0;
+    }
+    function getRelayStartOffset() {
+      var st = getRawRelayStart();
+      if (st <= 0) return 0;
       var dur = getEffectiveDuration();
-      if (dur > 180 && st >= dur - 5) return 0;
+      if (dur > 180 && st >= dur - 2) return 0;
       return st;
     }
     var subOverlayEl = document.getElementById("player-subtitles");
@@ -646,10 +668,23 @@
       }
     }
     function getEffectiveDuration() {
-      if (isFinite(video.duration) && video.duration > 180 && video.duration < 86400) return video.duration;
       if (liveBar && liveBar.classList.contains("is-active") && !isRelayVod()) return 0;
       var parsed = parseClockSec(totTimeEl && totTimeEl.textContent);
-      return (parsed > 180 && parsed < 86400) ? parsed : 0;
+      var streamDur = Number(window.__xuperStreamDuration || 0);
+      if (isRelayVod()) {
+        // On fMP4 relay (?start=T), video.duration is Infinity or remaining segment length only;
+        // prefer full movie duration from UI / metadata so start offset is never wiped to 0.
+        if (parsed > 10 && parsed < 86400) return parsed;
+        if (isFinite(streamDur) && streamDur > 10 && streamDur < 86400) return streamDur;
+        if (isFinite(video.duration) && video.duration > 10 && video.duration < 86400) {
+          return getRawRelayStart() + video.duration;
+        }
+        return 0;
+      }
+      if (isFinite(video.duration) && video.duration > 10 && video.duration < 86400) return video.duration;
+      if (parsed > 10 && parsed < 86400) return parsed;
+      if (isFinite(streamDur) && streamDur > 10 && streamDur < 86400) return streamDur;
+      return 0;
     }
     function isSeekableVod() {
       if (isRelayVod()) return true;
@@ -658,7 +693,13 @@
       var u = String(video.__xtRawSrc || video.src || (playback() && playback().url) || "");
       if (/\.m3u8(?:$|[?#])|\/liveTs\?|stream\.m3u8/i.test(u)) return false;
       if (playback() && playback().isLive) return false;
-      return isFinite(video.duration) && video.duration > 180 && video.duration < 86400;
+      return isFinite(video.duration) && video.duration > 10 && video.duration < 86400;
+    }
+    function getCurrentVodTime() {
+      if (pendingDebounceTarget !== null) return pendingDebounceTarget;
+      var rawCur = Number(video.currentTime || 0);
+      if (!isFinite(rawCur) || rawCur < 0) rawCur = 0;
+      return isRelayVod() ? (getRelayStartOffset() + rawCur) : rawCur;
     }
 
     function showBar() {
@@ -729,9 +770,10 @@
       return clamped;
     }
     window.__xuperActualizarProgreso = actualizarProgreso;
-    function scheduleDebouncedSeek(targetSec, dur, lastClientX) {
-      if (!isFinite(dur) || dur <= 180) return;
-      var clamped = Math.max(0, Math.min(dur - 2, Math.round(targetSec)));
+    function scheduleDebouncedSeek(targetSec, dur, lastClientX, delayMs) {
+      if (!isFinite(dur) || dur <= 10) return;
+      var maxPos = dur > 5 ? (dur - 1) : dur;
+      var clamped = Math.max(0, Math.min(maxPos, Math.round(targetSec)));
       pendingDebounceTarget = clamped;
       clearSubtitlesDuringSeek();
       actualizarProgreso(clamped, dur);
@@ -749,8 +791,43 @@
         if (finalTarget !== null) {
           commitSeekRatio(finalTarget / dur, lastClientX);
         }
-      }, 350);
+      }, typeof delayMs === "number" ? delayMs : 350);
     }
+    function seekRelativeVod(deltaSec) {
+      if (!playerIsActive() || !isSeekableVod()) return false;
+      var dur = getEffectiveDuration();
+      if (!isFinite(dur) || dur <= 10) return false;
+      var maxPos = dur > 5 ? (dur - 1) : dur;
+      var baseCur = getCurrentVodTime();
+      var target = Math.max(0, Math.min(maxPos, baseCur + deltaSec));
+      if (isRelayVod()) {
+        scheduleDebouncedSeek(target, dur, null, 220);
+      } else {
+        if (debounceSeekTimer) { clearTimeout(debounceSeekTimer); debounceSeekTimer = null; }
+        pendingDebounceTarget = null;
+        commitSeekRatio(target / dur);
+        if (!statusOverlayEl) statusOverlayEl = document.getElementById("player-status");
+        if (statusOverlayEl) {
+          statusOverlayEl.textContent = (deltaSec > 0 ? "+" : "") + deltaSec + "s · " + fmtTime(target);
+          statusOverlayEl.classList.add("is-active");
+          setTimeout(function () {
+            if (statusOverlayEl && statusOverlayEl.textContent.indexOf("s · ") >= 0) {
+              statusOverlayEl.classList.remove("is-active");
+            }
+          }, 900);
+        }
+      }
+      return true;
+    }
+    window.__xuperSeekRelative = seekRelativeVod;
+    window.__xuperIsSeekableVod = isSeekableVod;
+    window.__xuperGetVodProgress = function () {
+      return {
+        currentTime: getCurrentVodTime(),
+        duration: getEffectiveDuration(),
+        isSeekable: isSeekableVod(),
+      };
+    };
 
     function updateBarState() {
       if (!playerIsActive()) return;
@@ -769,13 +846,11 @@
       if (seekable) updateSubsButton();
 
       var dur = getEffectiveDuration();
-      if (seekable && !scrubbing && dur > 180) {
+      if (seekable && !scrubbing && dur > 10) {
         if (pendingDebounceTarget !== null) {
           actualizarProgreso(pendingDebounceTarget, dur);
         } else if (!video.seeking) {
-          var rawCur = Number(video.currentTime || 0);
-          var cur = isRelayVod() ? (getRelayStartOffset() + rawCur) : rawCur;
-          actualizarProgreso(cur, dur);
+          actualizarProgreso(getCurrentVodTime(), dur);
         }
         try {
           if (video.buffered && video.buffered.length) {
@@ -801,15 +876,16 @@
     var seekWatchTimer = null;
     function commitSeekRatio(r, lastClientX) {
       var dur = getEffectiveDuration();
-      if (dur <= 180) return;
+      if (dur <= 10) return;
       clearSubtitlesDuringSeek();
+      var wasPaused = video.paused;
       // In fMP4 relay (:8795/s/ or /fix?), reload the relay URL directly with ?start=<targetSec>!
       // Calling app.js's track._activate -> Ur() sets Fe.currentTime on an unbuffered fMP4 stream,
       // which jumps the blue bar to 100% and then snaps back to 0%.
       if (isRelayVod()) {
-        var targetSec = actualizarProgreso(Math.max(0, Math.min(dur - 2, Math.round(r * dur))), dur);
+        var targetSec = actualizarProgreso(Math.max(0, Math.min(dur - 1, Math.round(r * dur))), dur);
         var curUrl = String(video.__xtRawSrc || video.src || (playback() && playback().url) || "");
-        if (curUrl && /:8795\/(?:[st]\/|fix\?)/.test(curUrl)) {
+        if (curUrl && isRelayUrl(curUrl)) {
           try {
             var u = new URL(curUrl);
             u.searchParams.set("start", String(targetSec));
@@ -819,15 +895,21 @@
             if (window.XuperDesktopMedia) window.XuperDesktopMedia.stop(video);
             video.src = u.toString();
             video.load();
-            var pr = video.play();
-            if (pr && pr.catch) pr.catch(function () {});
+            if (!wasPaused) {
+              var pr = video.play();
+              if (pr && pr.catch) pr.catch(function () {});
+            } else {
+              var onSeekedFrame = function () {
+                try { video.pause(); } catch (_) {}
+              };
+              video.addEventListener("loadeddata", onSeekedFrame, { once: true });
+            }
           } catch (_) {}
         }
         showBar();
         return;
       }
       var target = Math.max(0, Math.min(dur - 1, r * dur));
-      var wasPaused = video.paused;
       var engine = window.XuperDesktopMedia && window.XuperDesktopMedia.current ? window.XuperDesktopMedia.current(video) : null;
       if (engine && engine.kind === "mpegts") {
         var maxBuf = 0;
@@ -873,7 +955,7 @@
 
     track.addEventListener("mousedown", function (ev) {
       var dur = getEffectiveDuration();
-      if (dur <= 180) return;
+      if (dur <= 10) return;
       ev.preventDefault();
       ev.stopPropagation();
       scrubbing = true;
@@ -896,7 +978,7 @@
     window.addEventListener("mousemove", function (ev) {
       if (scrubbing) {
         var dur = getEffectiveDuration();
-        if (dur > 180) {
+        if (dur > 10) {
           pendingSeekRatio = ratioFromEvent(ev);
           previewSeekRatio(pendingSeekRatio, dur);
         }
@@ -910,8 +992,8 @@
           var r = pendingSeekRatio;
           pendingSeekRatio = null;
           var dur = getEffectiveDuration();
-          if (dur > 180) {
-            scheduleDebouncedSeek(r * dur, dur, ev && ev.clientX);
+          if (dur > 10) {
+            scheduleDebouncedSeek(r * dur, dur, ev && ev.clientX, isRelayVod() ? 220 : 0);
           }
         }
         showBar();
@@ -919,7 +1001,7 @@
     });
     track.addEventListener("mousemove", function (ev) {
       var dur = getEffectiveDuration();
-      if (dur <= 180) return;
+      if (dur <= 10) return;
       var r = ratioFromEvent(ev);
       hoverTimeEl.textContent = fmtTime(r * dur);
       hoverTimeEl.style.left = (r * 100).toFixed(2) + "%";
@@ -939,23 +1021,11 @@
     });
     backBtn.addEventListener("click", function (ev) {
       ev.stopPropagation();
-      var dur = getEffectiveDuration();
-      if (dur > 180) {
-        var baseCur = pendingDebounceTarget !== null
-          ? pendingDebounceTarget
-          : (isRelayVod() ? (getRelayStartOffset() + Number(video.currentTime || 0)) : Number(video.currentTime || 0));
-        scheduleDebouncedSeek(Math.max(0, baseCur - 10), dur);
-      }
+      seekRelativeVod(-10);
     });
     fwdBtn.addEventListener("click", function (ev) {
       ev.stopPropagation();
-      var dur = getEffectiveDuration();
-      if (dur > 180) {
-        var baseCur = pendingDebounceTarget !== null
-          ? pendingDebounceTarget
-          : (isRelayVod() ? (getRelayStartOffset() + Number(video.currentTime || 0)) : Number(video.currentTime || 0));
-        scheduleDebouncedSeek(Math.min(dur - 2, baseCur + 10), dur);
-      }
+      seekRelativeVod(10);
     });
     function toggleVodPlayPause() {
       var wasPaused = video.paused;
@@ -1051,9 +1121,11 @@
     var lastBaseSrc = "";
     video.addEventListener("loadstart", function () {
       clearSubtitlesDuringSeek();
-      var base = String(video.src || "").split("?")[0];
+      var base = String(video.__xtRawSrc || video.src || "").split("?")[0];
       if (base && base !== lastBaseSrc) {
         lastBaseSrc = base;
+        if (debounceSeekTimer) { clearTimeout(debounceSeekTimer); debounceSeekTimer = null; }
+        pendingDebounceTarget = null;
         lastKnownVideoW = 0;
         lastKnownVideoH = 0;
         applySpeed(1);
@@ -1292,10 +1364,31 @@
       event.stopImmediatePropagation();
       if (video.paused) video.play().catch(function () {});
       else video.pause();
-    } else if ((key === "j" || key === "l") && video && isFinite(video.duration) && video.duration > 30) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + (key === "l" ? 10 : -10)));
+    } else if ((key === "arrowleft" || key === "arrowright") && video && typeof window.__xuperSeekRelative === "function" && typeof window.__xuperIsSeekableVod === "function" && window.__xuperIsSeekableVod()) {
+      var hasOverlay = false;
+      var ovIds = ["player-channels", "player-episodes", "player-playsetting-view", "player-categories", "desktop-cast-modal", "dvr-overlay", "desktop-catalog-overlay"];
+      for (var oi = 0; oi < ovIds.length; oi++) {
+        var ovEl = document.getElementById(ovIds[oi]);
+        if (ovEl && (ovEl.classList.contains("is-active") || ovEl.classList.contains("is-open") || ovEl.classList.contains("is-visible"))) {
+          hasOverlay = true;
+          break;
+        }
+      }
+      var spdMenu = document.getElementById("dpb-speed-menu");
+      if (spdMenu && spdMenu.classList.contains("is-open")) hasOverlay = true;
+      if (!hasOverlay && window.__xuperSeekRelative(key === "arrowright" ? 5 : -5)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    } else if ((key === "j" || key === "l") && video) {
+      if (typeof window.__xuperSeekRelative === "function" && window.__xuperSeekRelative(key === "l" ? 10 : -10)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      } else if (isFinite(video.duration) && video.duration > 30) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + (key === "l" ? 10 : -10)));
+      }
     } else if ((key === "[" || key === "]") && video && isFinite(video.duration) && video.duration > 180) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1334,6 +1427,8 @@
     var modal = document.createElement("div");
     modal.id = "desktop-catalog-overlay";
     modal.className = "desktop-catalog-overlay";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
     modal.innerHTML =
       '<div class="dcat-shell">' +
         '<div class="dcat-header">' +
@@ -1371,6 +1466,7 @@
           '<div class="dcat-ep-head">' +
             '<button type="button" class="dcat-page-btn" id="dcat-ep-back">‹ Volver al catálogo</button>' +
             '<div class="dcat-ep-title" id="dcat-ep-title"></div>' +
+            '<button type="button" class="dcat-page-btn dcat-ep-fav" id="dcat-ep-fav" title="Añadir o quitar de Favoritos">☆ Favorito</button>' +
           '</div>' +
           '<div class="dcat-ep-seasons" id="dcat-ep-seasons"></div>' +
           '<div class="dcat-ep-list" id="dcat-ep-list"></div>' +
@@ -1447,6 +1543,10 @@
 
     function stopCustomPlayback() {
       if (!customPlayerActive) return;
+      if (window.XuperLibrary) {
+        try { window.XuperLibrary.flushProgress(true); } catch (_) {}
+        try { window.XuperLibrary.clearActiveSession(); } catch (_) {}
+      }
       customPlayerActive = false;
       var screenPlayer = document.getElementById("screen-player");
       var video = document.getElementById("player-video");
@@ -1461,27 +1561,84 @@
       homeScreen.classList.add("is-active");
     }
 
-    function playCatalogItem(contentId, title, poster) {
+    function applyResumeToVideo(video, statusEl, resumeSec) {
+      var target = Math.floor(Number(resumeSec) || 0);
+      if (!video || target < 5) return;
+      var applied = false;
+      function doSeek() {
+        if (applied) return;
+        var dur = Number(video.duration);
+        if (isFinite(dur) && dur > 30 && target >= dur - 15) { applied = true; return; }
+        applied = true;
+        try {
+          video.currentTime = target;
+          if (statusEl) {
+            statusEl.style.display = "block";
+            statusEl.textContent = "Reanudando desde " + fmtTime(target) + "…";
+            setTimeout(function () {
+              if (statusEl && statusEl.textContent.indexOf("Reanudando desde") === 0) statusEl.textContent = "";
+            }, 2200);
+          }
+        } catch (_) { applied = false; }
+      }
+      if (video.readyState >= 1) doSeek();
+      else {
+        video.addEventListener("loadedmetadata", doSeek, { once: true });
+        video.addEventListener("canplay", doSeek, { once: true });
+      }
+    }
+
+    function playCatalogItem(contentId, title, poster, meta) {
       var screenPlayer = document.getElementById("screen-player");
       var video = document.getElementById("player-video");
       var statusEl = document.getElementById("player-status");
       var titleEl = document.getElementById("vod-infobar-title");
       var posterEl = document.getElementById("vod-infobar-poster");
+      var vodBar = document.getElementById("player-vod-infobar");
       if (!screenPlayer || !video) return;
+
+      var m = (meta && typeof meta === "object") ? meta : {};
+      var resolveId = String(m.episodeId || contentId || "");
+      var canonicalId = String(m.seriesId || m.contentId || contentId || "");
+      var epId = m.episodeId ? String(m.episodeId) : "";
+      var displayTitle = title || m.title || "";
+      var displayPoster = poster || m.poster || "";
+      var resumeSec = m.resumeSec != null ? Math.floor(Number(m.resumeSec) || 0) : (
+        window.XuperLibrary ? window.XuperLibrary.getResumeSec(canonicalId, epId) : 0
+      );
 
       closeCatalog();
       customPlayerActive = true;
       var screens = document.querySelectorAll(".screen");
       for (var i = 0; i < screens.length; i++) screens[i].classList.remove("is-active");
       screenPlayer.classList.add("is-active");
-      if (titleEl) titleEl.textContent = title || "";
-      if (posterEl && poster) posterEl.src = poster;
+      if (vodBar) vodBar.classList.add("is-active", "is-visible", "dpb-mouse-visible");
+      if (titleEl) titleEl.textContent = displayTitle;
+      if (posterEl && displayPoster) posterEl.src = displayPoster;
       if (statusEl) {
         statusEl.style.display = "block";
-        statusEl.textContent = "Cargando " + (title || "video") + "…";
+        statusEl.textContent = "Cargando " + (displayTitle || "video") + "…";
       }
 
-      fetch(svcBase + "/resolve?contentId=" + encodeURIComponent(contentId) + "&title=" + encodeURIComponent(title || ""))
+      if (window.XuperLibrary && canonicalId) {
+        window.XuperLibrary.setActiveSession({
+          contentId: canonicalId,
+          seriesId: m.seriesId || (epId ? canonicalId : null),
+          episodeId: epId,
+          seasonNumber: m.seasonNumber != null ? m.seasonNumber : null,
+          episodeNumber: m.episodeNumber != null ? m.episodeNumber : null,
+          episodeTitle: m.episodeTitle || "",
+          title: m.seriesTitle || displayTitle || "Contenido",
+          poster: displayPoster,
+          year: m.year || "",
+          contentType: epId ? "episode" : (m.contentType || "movie"),
+          source: m.source || "catalog",
+        });
+      }
+
+      var qs = "contentId=" + encodeURIComponent(resolveId) + "&title=" + encodeURIComponent(displayTitle);
+      if (m.seriesId) qs += "&seriesContentId=" + encodeURIComponent(m.seriesId);
+      fetch(svcBase + "/resolve?" + qs)
         .then(function (r) { return r.json(); })
         .then(function (res) {
           if (!customPlayerActive) return;
@@ -1490,10 +1647,23 @@
             return;
           }
           var streamUrl = res.proxyPath || res.url;
-          if (statusEl) statusEl.textContent = "";
+          var usedRelayStart = false;
+          if (resumeSec >= 5 && /127\.0\.0\.1:\d+\/s\//.test(streamUrl)) {
+            streamUrl = streamUrl + (streamUrl.indexOf("?") >= 0 ? "&" : "?") + "start=" + resumeSec;
+            usedRelayStart = true;
+          }
+          if (res.duration && Number(res.duration) > 10) {
+            window.__xuperStreamDuration = Number(res.duration);
+          }
+          if (statusEl) statusEl.textContent = usedRelayStart ? ("Reanudando desde " + fmtTime(resumeSec) + "…") : "";
+          if (usedRelayStart && statusEl) {
+            setTimeout(function () {
+              if (statusEl && statusEl.textContent.indexOf("Reanudando desde") === 0) statusEl.textContent = "";
+            }, 2200);
+          }
           window.__xuperDesktopPlayback = {
             url: streamUrl,
-            title: title || "XuperTV 3.1.96",
+            title: displayTitle || "XuperTV 3.1.96",
             isLive: false,
             isHls: /\.m3u8/i.test(streamUrl) || !!res.isHls,
             updatedAt: Date.now()
@@ -1510,6 +1680,9 @@
             video.src = streamUrl;
             video.load();
             video.play().catch(function () {});
+          }
+          if (!usedRelayStart && resumeSec >= 5) {
+            applyResumeToVideo(video, statusEl, resumeSec);
           }
           // Attach Spanish (.vtt) subtitles automatically when available from MovieZone
           if (Array.isArray(res.subtitles) && res.subtitles.length) {
@@ -1540,8 +1713,35 @@
         });
     }
 
+    var epFavBtn = document.getElementById("dcat-ep-fav");
+    var activeSeriesItem = null;
+    function syncSeriesFavBtn() {
+      if (!epFavBtn || !activeSeriesItem) return;
+      epFavBtn.setAttribute("data-fav-id", String(activeSeriesItem.id || ""));
+      var fav = !!(window.XuperLibrary && window.XuperLibrary.isFavorite(activeSeriesItem.id));
+      epFavBtn.classList.toggle("is-fav", fav);
+      epFavBtn.textContent = fav ? "★ En favoritos" : "☆ Favorito";
+    }
+    if (epFavBtn) {
+      epFavBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        if (!activeSeriesItem || !window.XuperLibrary) return;
+        window.XuperLibrary.toggleFavorite({
+          contentId: String(activeSeriesItem.id),
+          title: activeSeriesItem.title || "Serie",
+          poster: activeSeriesItem.poster || activeSeriesItem.landscape || "",
+          year: activeSeriesItem.year || "",
+          contentType: "series",
+          source: "catalog",
+        });
+        syncSeriesFavBtn();
+      });
+    }
+
     function openEpisodes(item) {
+      activeSeriesItem = item;
       epTitle.textContent = item.title || "Episodios";
+      syncSeriesFavBtn();
       epSeasons.innerHTML = "";
       epList.innerHTML = '<div class="dcat-loading">Cargando episodios…</div>';
       epDrawer.classList.add("is-open");
@@ -1571,12 +1771,41 @@
               var card = document.createElement("button");
               card.type = "button";
               card.className = "dcat-ep-card";
+              card.tabIndex = 0;
+              card.setAttribute("role", "button");
+              var prog = window.XuperLibrary ? window.XuperLibrary.getProgress(String(item.id), String(ep.id)) : null;
+              var progHtml = "";
+              if (prog && prog.completed) {
+                progHtml = '<span class="cw-ep-badge is-done">✓ Visto</span>';
+              } else if (prog && prog.progressPct > 0) {
+                progHtml = '<span class="cw-ep-badge">' + Math.round(prog.progressPct) + '%</span>' +
+                  '<div class="cw-ep-prog"><div class="cw-ep-prog-fill" style="width:' + Math.min(100, Math.round(prog.progressPct)) + '%"></div></div>';
+              }
               card.innerHTML =
-                '<span class="dcat-ep-num">T' + seasonNum + ' · E' + ep.number + '</span>' +
-                '<span class="dcat-ep-name">' + (ep.title || ("Episodio " + ep.number)).replace(/</g, "&lt;") + '</span>' +
-                (ep.duration ? '<span class="dcat-ep-dur">' + ep.duration + '</span>' : '');
+                '<span class="dcat-ep-num">T' + escHtml(seasonNum) + ' · E' + escHtml(ep.number) + '</span>' +
+                '<span class="dcat-ep-name">' + escHtml(ep.title || ("Episodio " + ep.number)) + '</span>' +
+                (ep.duration ? '<span class="dcat-ep-dur">' + escHtml(ep.duration) + '</span>' : '') +
+                progHtml;
+              card.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); card.click(); } });
               card.addEventListener("click", function () {
-                playCatalogItem(ep.id, (item.title || "") + " - T" + seasonNum + "E" + ep.number, item.poster);
+                playCatalogItem(
+                  ep.id,
+                  (item.title || "") + " - T" + seasonNum + "E" + ep.number,
+                  item.poster || item.landscape || "",
+                  {
+                    contentId: String(item.id),
+                    seriesId: String(item.id),
+                    seriesTitle: item.title || "",
+                    episodeId: String(ep.id),
+                    seasonNumber: Number(seasonNum),
+                    episodeNumber: Number(ep.number),
+                    episodeTitle: ep.title || ("Episodio " + ep.number),
+                    poster: item.poster || item.landscape || "",
+                    year: item.year || "",
+                    contentType: "episode",
+                    source: "catalog",
+                  }
+                );
               });
               epList.appendChild(card);
             });
@@ -1588,6 +1817,20 @@
       loadSeason(1);
     }
 
+    window.XuperDesktopCatalog = {
+      playItem: function (meta) {
+        if (!meta) return;
+        playCatalogItem(meta.episodeId || meta.contentId, meta.displayTitle || meta.title, meta.poster, meta);
+      },
+      openSeriesEpisodes: function (item) {
+        if (!item || !item.id) return;
+        modal.classList.add("is-open");
+        openEpisodes(item);
+      },
+      stopPlayback: stopCustomPlayback,
+      closeCatalog: closeCatalog,
+    };
+
     function renderCards(items, append) {
       if (!append) grid.innerHTML = "";
       if (!items.length && !append) {
@@ -1596,21 +1839,52 @@
       }
       var frag = document.createDocumentFragment();
       items.forEach(function (item, idx) {
-        var card = document.createElement("button");
-        card.type = "button";
+        var card = document.createElement("div");
         card.className = "dcat-card";
+        card.setAttribute("data-content-id", String(item.id || ""));
         var posterSrc = item.poster || item.landscape || "assets/original/common/bg_placehoder_vertical.png";
         var prio = (!append && idx < 12) ? ' fetchpriority="high" loading="eager"' : ' loading="lazy"';
+        var isSeries = item.kind === "serie" || item.type === "teleplay";
+        var isFav = !!(window.XuperLibrary && window.XuperLibrary.isFavorite(item.id));
+        var prog = window.XuperLibrary ? window.XuperLibrary.getProgress(String(item.id)) : null;
+        var pct = prog && prog.progressPct > 0 ? Math.min(100, Math.round(prog.progressPct)) : 0;
+        card.tabIndex = 0;
+        card.setAttribute("role", "button");
         card.innerHTML =
           '<div class="dcat-poster-wrap">' +
-            '<img class="dcat-poster" decoding="async"' + prio + ' alt="" src="' + posterSrc.replace(/"/g, "&quot;") + '">' +
-            (item.score && item.score !== "—" ? '<span class="dcat-badge">★ ' + String(item.score).replace(/</g, "") + '</span>' : '') +
-            (item.year && item.year !== "—" ? '<span class="dcat-year">' + String(item.year).replace(/</g, "") + '</span>' : '') +
+            '<img class="dcat-poster" decoding="async"' + prio + ' alt="" src="' + escHtml(posterSrc) + '">' +
+            (item.score && item.score !== "—" ? '<span class="dcat-badge">★ ' + escHtml(item.score) + '</span>' : '') +
+            (item.year && item.year !== "—" ? '<span class="dcat-year">' + escHtml(item.year) + '</span>' : '') +
+            '<button type="button" class="cw-card-fav' + (isFav ? ' is-fav' : '') + '" data-fav-id="' + escHtml(String(item.id || "")) + '" title="' + (isFav ? 'Quitar de favoritos' : 'Añadir a favoritos') + '" aria-label="Favorito">' + (isFav ? '★' : '☆') + '</button>' +
+            (pct > 0 ? '<div class="cw-card-prog"><div class="cw-card-prog-fill" style="width:' + pct + '%"></div></div>' : '') +
           '</div>' +
-          '<div class="dcat-card-title">' + String(item.title || "").replace(/</g, "&lt;") + '</div>';
+          '<div class="dcat-card-title">' + escHtml(item.title || "") + '</div>';
+        var favBtn = card.querySelector(".cw-card-fav");
+        if (favBtn) {
+          favBtn.addEventListener("click", function (ev) {
+            ev.stopPropagation();
+            if (!window.XuperLibrary) return;
+            window.XuperLibrary.toggleFavorite({
+              contentId: String(item.id),
+              title: item.title || "Contenido",
+              poster: posterSrc,
+              year: item.year && item.year !== "—" ? String(item.year) : "",
+              contentType: isSeries ? "series" : "movie",
+              source: "catalog",
+            });
+          });
+        }
+        card.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); card.click(); } });
         card.addEventListener("click", function () {
-          if (item.kind === "serie" || item.type === "teleplay") openEpisodes(item);
-          else playCatalogItem(item.id, item.title, posterSrc);
+          if (isSeries) openEpisodes(item);
+          else playCatalogItem(item.id, item.title, posterSrc, {
+            contentId: String(item.id),
+            title: item.title || "",
+            poster: posterSrc,
+            year: item.year && item.year !== "—" ? String(item.year) : "",
+            contentType: "movie",
+            source: "catalog",
+          });
         });
         frag.appendChild(card);
       });
@@ -2038,6 +2312,8 @@
     var overlay = document.createElement("div");
     overlay.id = "dvr-overlay";
     overlay.className = "dvr-overlay";
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
     overlay.innerHTML =
       '<div class="dvr-panel">' +
         '<div class="dvr-header">' +
@@ -2111,8 +2387,32 @@
       return fetch(u).then(function (r) { return r.json(); });
     }
 
-    function playVideotecaItem(item) {
+    var vtPlayerActive = false;
+    function stopVideotecaPlayback() {
+      if (!vtPlayerActive) return;
+      if (window.XuperLibrary) {
+        try { window.XuperLibrary.flushProgress(true); } catch (_) {}
+        try { window.XuperLibrary.clearActiveSession(); } catch (_) {}
+      }
+      vtPlayerActive = false;
+      var v = document.getElementById("player-video");
+      var sp = document.getElementById("screen-player");
+      var hs = document.getElementById("screen-home");
+      if (v) {
+        try { v.pause(); } catch (_) {}
+        if (window.XuperDesktopMedia) window.XuperDesktopMedia.stop(v);
+        v.removeAttribute("src");
+      }
+      if (sp) sp.classList.remove("is-active");
+      if (hs) hs.classList.add("is-active");
+    }
+
+    function playVideotecaItem(item, opts) {
       if (!item || !item.id) return;
+      var options = opts || {};
+      var resumeSec = options.resumeSec != null ? Math.floor(Number(options.resumeSec) || 0) : (
+        window.XuperLibrary ? window.XuperLibrary.getResumeSec(String(item.id), "") : 0
+      );
       statusEl.textContent = "Abriendo " + (item.title || "película") + "…";
       svcCall("videotecaPlay", { id: item.id }).then(function (res) {
         if (!res || !res.returnValue || !res.url) {
@@ -2121,11 +2421,13 @@
         }
         stopRadio();
         overlay.classList.remove("is-open");
+        vtPlayerActive = true;
         var v = document.getElementById("player-video");
         var sp = document.getElementById("screen-player");
         var vodBar = document.getElementById("player-vod-infobar");
         var titleEl = document.getElementById("vod-infobar-title");
         var posterEl = document.getElementById("vod-infobar-poster");
+        var stOverlay = document.getElementById("player-status");
         if (sp) {
           document.querySelectorAll(".screen.is-active").forEach(function (s) { s.classList.remove("is-active"); });
           sp.classList.add("is-active");
@@ -2133,17 +2435,74 @@
         if (vodBar) vodBar.classList.add("is-active", "is-visible", "dpb-mouse-visible");
         if (titleEl) titleEl.textContent = item.title || "Videoteca";
         if (posterEl && item.poster) posterEl.src = item.poster;
+        window.__xuperDesktopPlayback = {
+          url: res.url,
+          title: item.title || "Videoteca",
+          isLive: false,
+          isHls: /\.m3u8/i.test(res.url),
+          updatedAt: Date.now(),
+        };
+        if (window.XuperLibrary) {
+          window.XuperLibrary.setActiveSession({
+            contentId: String(item.id),
+            title: item.title || "Videoteca",
+            poster: item.poster || "",
+            year: item.year ? String(item.year) : "",
+            contentType: "movie",
+            source: "videoteca",
+          });
+        }
         if (v) {
           if (window.XuperDesktopMedia) window.XuperDesktopMedia.stop(v);
           v.src = res.url;
           v.classList.add("is-active");
           v.load();
+          if (resumeSec >= 5) {
+            var didSeek = false;
+            var seekOnce = function () {
+              if (didSeek) return;
+              var dur = Number(v.duration);
+              if (isFinite(dur) && dur > 30 && resumeSec >= dur - 15) { didSeek = true; return; }
+              didSeek = true;
+              try {
+                v.currentTime = resumeSec;
+                if (stOverlay) {
+                  stOverlay.style.display = "block";
+                  stOverlay.textContent = "Reanudando desde " + fmtTime(resumeSec) + "…";
+                  setTimeout(function () {
+                    if (stOverlay && stOverlay.textContent.indexOf("Reanudando desde") === 0) stOverlay.textContent = "";
+                  }, 2200);
+                }
+              } catch (_) { didSeek = false; }
+            };
+            v.addEventListener("loadedmetadata", seekOnce, { once: true });
+            v.addEventListener("canplay", seekOnce, { once: true });
+          }
           v.play().catch(function () {});
         }
       }).catch(function (err) {
         statusEl.textContent = "Error al reproducir: " + (err && err.message || err);
       });
     }
+
+    window.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && vtPlayerActive) {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        stopVideotecaPlayback();
+      }
+    }, true);
+    var dpbExitVt = document.getElementById("dpb-exit");
+    if (dpbExitVt) {
+      dpbExitVt.addEventListener("click", function () {
+        if (vtPlayerActive) stopVideotecaPlayback();
+      }, true);
+    }
+
+    window.XuperDesktopVideoteca = {
+      playItem: playVideotecaItem,
+      stopPlayback: stopVideotecaPlayback,
+    };
 
     function renderVideotecaRows(rows) {
       bodyEl.innerHTML = "";
@@ -2160,16 +2519,41 @@
         var grid = document.createElement("div");
         grid.className = "dvr-grid";
         items.slice(0, 18).forEach(function (it) {
-          var card = document.createElement("button");
-          card.type = "button";
+          var card = document.createElement("div");
           card.className = "dvr-card";
+          card.setAttribute("data-content-id", String(it.id || ""));
+          card.tabIndex = 0;
+          card.setAttribute("role", "button");
+          var isFav = !!(window.XuperLibrary && window.XuperLibrary.isFavorite(it.id));
+          var prog = window.XuperLibrary ? window.XuperLibrary.getProgress(String(it.id)) : null;
+          var pct = prog && prog.progressPct > 0 ? Math.min(100, Math.round(prog.progressPct)) : 0;
           card.innerHTML =
-            '<img class="dvr-poster" loading="lazy" src="' + (it.poster || "") + '" alt="">' +
+            '<div class="dvr-poster-wrap">' +
+              '<img class="dvr-poster" loading="lazy" decoding="async" src="' + escHtml(it.poster || "") + '" alt="">' +
+              '<button type="button" class="cw-card-fav' + (isFav ? ' is-fav' : '') + '" data-fav-id="' + escHtml(String(it.id || "")) + '" title="' + (isFav ? 'Quitar de favoritos' : 'Añadir a favoritos') + '" aria-label="Favorito">' + (isFav ? '★' : '☆') + '</button>' +
+              (pct > 0 ? '<div class="cw-card-prog"><div class="cw-card-prog-fill" style="width:' + pct + '%"></div></div>' : '') +
+            '</div>' +
             '<div class="dvr-card-title"></div>' +
             '<div class="dvr-card-meta"></div>';
           card.querySelector(".dvr-card-title").textContent = it.title || "Sin título";
           card.querySelector(".dvr-card-meta").textContent = it.year ? String(it.year) : "Internet Archive";
+          var favBtn = card.querySelector(".cw-card-fav");
+          if (favBtn) {
+            favBtn.addEventListener("click", function (ev) {
+              ev.stopPropagation();
+              if (!window.XuperLibrary) return;
+              window.XuperLibrary.toggleFavorite({
+                contentId: String(it.id),
+                title: it.title || "Videoteca",
+                poster: it.poster || "",
+                year: it.year ? String(it.year) : "",
+                contentType: "movie",
+                source: "videoteca",
+              });
+            });
+          }
           card.addEventListener("click", function () { playVideotecaItem(it); });
+          card.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); playVideotecaItem(it); } });
           grid.appendChild(card);
         });
         sec.appendChild(grid);
@@ -2350,6 +2734,35 @@
     }
   }
 
+  function mountModalKeyGuard() {
+    window.addEventListener("keydown", function (e) {
+      if (e.key === "F11") return;
+      var ids = ["desktop-cast-modal", "dvr-overlay", "desktop-catalog-overlay", "xlib-overlay"];
+      var activeModal = null;
+      for (var i = 0; i < ids.length; i++) {
+        var el = document.getElementById(ids[i]);
+        if (el && (el.classList.contains("is-open") || el.classList.contains("is-visible"))) {
+          activeModal = el;
+          break;
+        }
+      }
+      if (!activeModal) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        var closeBtn = activeModal.querySelector("#dvr-close, #dcat-close, .desktop-cast-close, [aria-label='Cerrar']");
+        if (closeBtn) closeBtn.click();
+        else activeModal.classList.remove("is-open", "is-visible");
+        return;
+      }
+      var tag = e.target && e.target.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (/^Arrow/.test(e.key)) {
+        e.stopImmediatePropagation();
+      }
+    }, true);
+  }
+
   function initDesktopEnhancements() {
     mountDesktopPlayerBar();
     mountFullCatalogBrowser();
@@ -2357,6 +2770,7 @@
     mountVideoProfileManager();
     mountVideotecaAndRadio();
     mountThemeSwitcher();
+    mountModalKeyGuard();
     fixChannelLogos();
     optimizePosterLoading();
     if (typeof MutationObserver !== "undefined") {

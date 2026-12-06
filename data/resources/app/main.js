@@ -10,10 +10,10 @@ const gpuProfilePath = path.join(app.getPath("userData"), "gpu-profile.json");
 function readVideoProfile() {
   try {
     const raw = JSON.parse(fs.readFileSync(gpuProfilePath, "utf8"));
-    const p = String(raw && raw.profile || "nvidia").trim();
+    const p = String(raw && raw.profile || "auto").trim();
     if (VALID_VIDEO_PROFILES.includes(p)) return p;
   } catch (_) {}
-  return "nvidia";
+  return "auto";
 }
 function writeVideoProfile(profile) {
   const safe = VALID_VIDEO_PROFILES.includes(profile) ? profile : "auto";

@@ -28,9 +28,25 @@ function ensureAppDeps() {
   }
 }
 
+const SKIP_DIST_BASENAMES = new Set([
+  "webOSTV.js",
+  "icon_app.png",
+  "icon_purchase_magis_logo.png",
+  "icon-large-xuper-cristiancodev.png",
+  "icon-large.png",
+  "icon-xuper-cristiancodev.png",
+]);
+
 function buildFrontend() {
   fs.rmSync(distDir, { recursive: true, force: true });
-  fs.cpSync(uiSrc, distDir, { recursive: true });
+  fs.cpSync(uiSrc, distDir, {
+    recursive: true,
+    filter: (src) => {
+      const base = path.basename(src);
+      if (base.endsWith(".bak") || SKIP_DIST_BASENAMES.has(base)) return false;
+      return true;
+    },
+  });
   const vendorDir = path.join(distDir, "vendor");
   fs.mkdirSync(vendorDir, { recursive: true });
   fs.copyFileSync(
