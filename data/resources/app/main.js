@@ -98,6 +98,7 @@ else {
   }
 
   process.env.XUPER_USERDATA_DIR = userDataDir;
+  process.env.XUPER_VIDEO_PROFILE = activeVideoProfile;
   process.env.XUPER_SERVICE_PORT = process.env.XUPER_SERVICE_PORT || "8915";
   process.env.XUPER_RELAY_PORT = process.env.XUPER_RELAY_PORT || "8795";
   // Clave nueva en cada arranque: sin ella la API local rechaza cualquier petición.
@@ -308,7 +309,14 @@ else {
       });
 
       desktopService = require("./service/index.js");
-      await waitForService(12000);
+      if (desktopService && desktopService.ready) {
+        await Promise.race([
+          desktopService.ready,
+          new Promise((_, rej) => setTimeout(() => rej(new Error("El servicio local 3.1.96 no inició en el puerto " + process.env.XUPER_SERVICE_PORT)), 12000))
+        ]);
+      } else {
+        await waitForService(12000);
+      }
       log("servicio local 3.1.96 listo en puerto " + process.env.XUPER_SERVICE_PORT);
       await createWindow();
     } catch (err) {

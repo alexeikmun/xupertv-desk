@@ -377,7 +377,7 @@ function readLocalCache() {
     if (userCached && userCached.includes("#EXTINF")) return userCached;
   } catch (_) {}
   try {
-    return fs.readFileSync(path.join(__dirname, "catalog-backup", "tigre-argentina.m3u"), "utf8");
+    return fs.readFileSync(path.join(process.env.XUPER_SERVICE_DIR || __dirname, "catalog-backup", "tigre-argentina.m3u"), "utf8");
   } catch (_) {
     return "";
   }

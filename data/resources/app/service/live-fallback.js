@@ -7,7 +7,7 @@ const { URL } = require("node:url");
 const tvplus = require("./tvplus");
 const argentina = require("./tigre-argentina");
 
-const BUNDLED_BACKUP_DIR = path.join(__dirname, "catalog-backup");
+const BUNDLED_BACKUP_DIR = path.join(process.env.XUPER_SERVICE_DIR || __dirname, "catalog-backup");
 const USER_BACKUP_DIR = path.join(process.env.XUPER_USERDATA_DIR || __dirname, "catalog-backup");
 const USER_CUSTOM_FILE = path.join(process.env.XUPER_USERDATA_DIR || __dirname, "custom-sources.json");
 const BUNDLED_CUSTOM_FILE = path.join(BUNDLED_BACKUP_DIR, "custom-sources.json");

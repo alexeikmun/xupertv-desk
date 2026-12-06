@@ -13,6 +13,12 @@ data/LICENSES*
 data/version
 data/locales/
 
+# Tauri build outputs
+dist/
+src-tauri/target/
+src-tauri/binaries/
+src-tauri/gen/
+
 # Logs, caches, and build archives
 *.log
 *.zip

@@ -1886,7 +1886,11 @@
     if (typeof MutationObserver !== "undefined") {
       var settingsEl = document.getElementById("screen-settings");
       if (settingsEl) {
-        new MutationObserver(function () { enhanceAddonsPanel(); }).observe(settingsEl, { childList: true, subtree: true });
+        var addonsRaf = 0;
+        new MutationObserver(function () {
+          if (addonsRaf) return;
+          addonsRaf = requestAnimationFrame(function () { addonsRaf = 0; enhanceAddonsPanel(); });
+        }).observe(settingsEl, { childList: true, subtree: true });
       }
     }
   }
@@ -2009,7 +2013,11 @@
     if (typeof MutationObserver !== "undefined") {
       var settingsEl = document.getElementById("screen-settings");
       if (settingsEl) {
-        new MutationObserver(function () { enhanceDisplayPanel(); }).observe(settingsEl, { childList: true, subtree: true });
+        var displayRaf = 0;
+        new MutationObserver(function () {
+          if (displayRaf) return;
+          displayRaf = requestAnimationFrame(function () { displayRaf = 0; enhanceDisplayPanel(); });
+        }).observe(settingsEl, { childList: true, subtree: true });
       }
     }
   }
@@ -2313,7 +2321,7 @@
   }
 
   function optimizePosterLoading() {
-    var imgs = document.querySelectorAll(".poster img, .p-img");
+    var imgs = document.querySelectorAll(".poster img, .p-img, .pc-row img, .live-row img, .history-poster");
     for (var i = 0; i < imgs.length; i++) {
       var img = imgs[i];
       if (img.__goldOpt) continue;
@@ -2353,7 +2361,12 @@
     optimizePosterLoading();
     if (typeof MutationObserver !== "undefined") {
       var logoTimer = null;
-      var obs = new MutationObserver(function () {
+      var obs = new MutationObserver(function (mutations) {
+        var hasAdded = false;
+        for (var mi = 0; mi < mutations.length; mi++) {
+          if (mutations[mi].addedNodes && mutations[mi].addedNodes.length) { hasAdded = true; break; }
+        }
+        if (!hasAdded) return;
         var ch = document.getElementById("player-channels");
         if (playerIsActive() && !(ch && ch.classList.contains("is-open"))) return;
         if (logoTimer) return;

@@ -591,10 +591,8 @@ if (!Array.prototype.findIndex) {
   </div>
 
 </div>
-<!-- PC compatibility + native streaming adapters -->
+<!-- PC compatibility + native streaming adapters (hls.js & mpegts.js lazy-loaded on first play) -->
 <script src="js/desktop-compat.js"></script>
-<script src="../node_modules/hls.js/dist/hls.min.js"></script>
-<script src="../node_modules/mpegts.js/dist/mpegts.js"></script>
 <script src="js/desktop-media.js"></script>
 <script src="js/desktop-video-intercept.js"></script>
 <script src="js/desktop-controls.js"></script>

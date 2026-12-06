@@ -1,0 +1,17 @@
+{
+  "name": "xupertv-desk",
+  "version": "2.2.0",
+  "private": true,
+  "description": "Super TV PC Edition — Tauri v2",
+  "scripts": {
+    "build:frontend": "node scripts/prepare-tauri.js --frontend-only",
+    "build:sidecar": "node scripts/prepare-tauri.js --sidecar-only",
+    "prepare:tauri": "node scripts/prepare-tauri.js",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Xuper TV",
+  "mainBinaryName": "Xuper TV",
+  "version": "2.2.0",
+  "identifier": "com.supertv.pc",
+  "build": {
+    "beforeDevCommand": "pnpm run build:frontend",
+    "beforeBuildCommand": "pnpm run prepare:tauri",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "binaries/xuper-service.exe": "binaries/xuper-service.exe",
+      "binaries/ffmpeg.exe": "binaries/ffmpeg.exe",
+      "../data/resources/app/service/catalog-backup/*": "service/catalog-backup/",
+      "../data/resources/app/service/seeds-fallback.json": "service/seeds-fallback.json",
+      "../data/resources/app/package.json": "package.json"
+    }
+  }
+}
