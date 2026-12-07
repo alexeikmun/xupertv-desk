@@ -44,8 +44,14 @@
     if (search && search.classList.contains("is-active")) return true;
     if (settings && settings.classList.contains("is-active")) return true;
 
-    /* En TV en vivo (cuando NO está el Google Player VOD que ya tiene su propio ← Salir) */
-    if (player && player.classList.contains("is-active") && !document.body.classList.contains("gp-vod-active")) {
+    /* En TV en vivo (cuando NO está el Google Player VOD y el HUD no está oculto en pantalla completa) */
+    if (
+      player &&
+      player.classList.contains("is-active") &&
+      !document.body.classList.contains("gp-vod-active") &&
+      !document.body.classList.contains("player-hud-hidden") &&
+      !player.classList.contains("player-hud-hidden")
+    ) {
       return true;
     }
     return false;

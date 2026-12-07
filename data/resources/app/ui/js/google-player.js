@@ -24,6 +24,18 @@
   var seekTooltip = null;
   var playBtn = null;
   var nextBtn = null;
+  var autoNextBtn = null;
+  var skipIntroWrap = null;
+  var skipIntroBtn = null;
+  var skipIntroDismissBtn = null;
+  var skipIntroDeltaEl = null;
+  var upNextCard = null;
+  var upNextEyebrow = null;
+  var upNextTitleEl = null;
+  var upNextSubEl = null;
+  var upNextBarFill = null;
+  var upNextPlayBtn = null;
+  var upNextCancelBtn = null;
   var curTimeEl = null;
   var totTimeEl = null;
   var muteBtn = null;
@@ -46,13 +58,16 @@
   var savedVolPct = 100;
   var savedPreset = "normal";
   var savedQuality = "auto";
+  var savedAutoNext = true;
   try {
     var sv = parseInt(localStorage.getItem("gp_audio_vol_pct") || "100", 10);
-    if (isFinite(sv) && sv >= 0 && sv <= 200) savedVolPct = sv;
+    if (isFinite(sv) && sv >= 0 && sv <= 200) savedVolPct = Math.min(100, sv);
     var sp = String(localStorage.getItem("gp_audio_preset") || "normal");
     if (/^(normal|voice|cinema|night)$/.test(sp)) savedPreset = sp;
     var sq = String(localStorage.getItem("gp_quality_pref") || "auto");
     if (/^(auto|1080|720|480|360)$/.test(sq)) savedQuality = sq;
+    var sa = localStorage.getItem("gp_auto_next_v1");
+    if (sa === "0" || sa === "false") savedAutoNext = false;
   } catch (_) {}
 
   var state = {
@@ -61,6 +76,7 @@
     episodeUid: "",
     baseSrc: "",
     relayId: "",
+    relayPort: 8795,
     ignoredRelayId: "",
     offsetSec: 0,
     durationSec: 0,
@@ -72,6 +88,15 @@
     scrubRatio: 0,
     speedIdx: 0,
     lastAutoAdvAt: 0,
+    introSkipped: false,
+    introDismissed: false,
+    skipIntroTargetSec: 0,
+    skipIntroVisible: false,
+    upNextCancelled: false,
+    upNextVisible: false,
+    upNextShownInCredits: false,
+    upNextCountdownSec: 0,
+    upNextTimer: null,
     hideTimer: null,
     toastTimer: null,
     durPollTimer: null,
@@ -89,8 +114,65 @@
     return "00:" + mm + ":" + ss;
   }
 
+  function resolveAppNextEpisodeMeta() {
+    try {
+      var X = window.X;
+      var it = X && X.playerItem;
+      var ep = X && X.playerEpisode;
+      if (!it || !ep) return null;
+      var list = Array.isArray(it.episodes) ? it.episodes : [];
+      var curId = ep.id != null ? String(ep.id) : "";
+      var curNum = ep.number || ep.seriesNumber || "";
+      for (var i = 0; i < list.length; i++) {
+        var row = list[i];
+        var same = (curId && row && String(row.id) === curId) || (curNum && row && String(row.number || row.seriesNumber) === String(curNum));
+        if (same && i + 1 < list.length && list[i + 1]) {
+          var nxt = list[i + 1];
+          var nNum = nxt.number || nxt.seriesNumber || (i + 2);
+          return {
+            nextEpisodeLabel: "Cap. " + nNum,
+            nextEpisodeTitle: nxt.title || nxt.name || ("Episodio " + nNum)
+          };
+        }
+      }
+      var seas = Array.isArray(it.seasons) ? it.seasons : [];
+      var nextSeasonIdx = (Number(X.playerSeasonIndex) || 0) + 1;
+      if (seas[nextSeasonIdx]) {
+        return {
+          nextEpisodeLabel: "Temporada " + (nextSeasonIdx + 1) + " · Cap. 1",
+          nextEpisodeTitle: seas[nextSeasonIdx].title || ("Temporada " + (nextSeasonIdx + 1))
+        };
+      }
+    } catch (_) {}
+    return null;
+  }
+
   function getAppBridge() {
-    return window.__xuperPlayerBridge || null;
+    var ext = window.__xuperExternalSeriesBridge;
+    if (ext && typeof ext.getState === "function") {
+      var extSt = ext.getState();
+      if (extSt && extSt.screen === "player") return ext;
+    }
+    var base = window.__xuperPlayerBridge || null;
+    if (!base || typeof base.getState !== "function") return base;
+    return {
+      getState: function () {
+        var st = base.getState() || {};
+        if (st.hasNextEpisode && !st.nextEpisodeLabel) {
+          var nm = resolveAppNextEpisodeMeta();
+          if (nm) {
+            st.nextEpisodeLabel = nm.nextEpisodeLabel;
+            st.nextEpisodeTitle = nm.nextEpisodeTitle;
+          }
+        }
+        return st;
+      },
+      seekRelay: base.seekRelay,
+      setQuality: base.setQuality,
+      nextEpisode: base.nextEpisode,
+      openSettings: base.openSettings,
+      exitPlayer: base.exitPlayer
+    };
   }
 
   function getRawSrc() {
@@ -99,12 +181,13 @@
   }
 
   function parseRelayInfo(rawUrl) {
-    var m = /127\.0\.0\.1:8795\/[st]\/([a-f0-9]+)/i.exec(rawUrl || "");
-    if (!m) return { isRelay: false, id: "", start: 0, base: String(rawUrl || "").split("?")[0] };
+    var m = /127\.0\.0\.1:(\d+)\/[st]\/([a-f0-9]+)/i.exec(rawUrl || "");
+    if (!m) return { isRelay: false, id: "", port: 8795, start: 0, base: String(rawUrl || "").split("?")[0] };
     var startM = /[?&]start=(\d+)/i.exec(rawUrl || "");
     return {
       isRelay: true,
-      id: m[1],
+      port: parseInt(m[1], 10) || 8795,
+      id: m[2],
       start: startM ? parseInt(startM[1], 10) || 0 : 0,
       base: String(rawUrl || "").split("?")[0]
     };
@@ -188,16 +271,23 @@
     }
   }
 
+  function setGpHudHidden(hidden) {
+    var h = !!hidden && state.active;
+    if (overlay) overlay.classList.toggle("gp-hidden", h);
+    if (screenPlayer) screenPlayer.classList.toggle("player-hud-hidden", h);
+    document.body.classList.toggle("player-hud-hidden", h);
+  }
+
   function showControls() {
     if (!overlay || !state.active) return;
-    overlay.classList.remove("gp-hidden");
+    setGpHudHidden(false);
     if (state.hideTimer) clearTimeout(state.hideTimer);
     if (video && !video.paused && !state.scrubbing) {
       state.hideTimer = setTimeout(function () {
         if (audioMenu && audioMenu.classList.contains("is-open")) return;
         if (qualMenu && qualMenu.classList.contains("is-open")) return;
         if (state.active && video && !video.paused && !state.scrubbing) {
-          overlay.classList.add("gp-hidden");
+          setGpHudHidden(true);
         }
       }, 3200);
     }
@@ -213,7 +303,7 @@
   function pollRelayDuration(relayId, triesLeft) {
     clearDurPoll();
     if (!relayId || !state.active || relayId === state.ignoredRelayId) return;
-    fetch("http://127.0.0.1:8795/dur/" + relayId)
+    fetch("http://127.0.0.1:" + (state.relayPort || 8795) + "/dur/" + relayId)
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (state.relayId !== relayId || !state.active || relayId === state.ignoredRelayId) return;
@@ -238,8 +328,195 @@
       });
   }
 
+  function clearUpNextTimer() {
+    if (state.upNextTimer) {
+      clearInterval(state.upNextTimer);
+      state.upNextTimer = null;
+    }
+  }
+
+  function hideSkipIntro() {
+    state.skipIntroVisible = false;
+    state.skipIntroTargetSec = 0;
+    if (skipIntroWrap) skipIntroWrap.classList.remove("is-shown");
+  }
+
+  function hideUpNext() {
+    clearUpNextTimer();
+    state.upNextVisible = false;
+    state.upNextCountdownSec = 0;
+    if (upNextCard) upNextCard.classList.remove("is-shown");
+  }
+
+  function syncAutoNextButton(st) {
+    if (!autoNextBtn) return;
+    var showBtn = !!(st && (st.isSeries || st.hasNextEpisode));
+    autoNextBtn.classList.toggle("is-shown", showBtn);
+    autoNextBtn.classList.toggle("is-on", savedAutoNext);
+    autoNextBtn.textContent = savedAutoNext ? "Auto ⏭ ON" : "Auto ⏭ OFF";
+    autoNextBtn.title = savedAutoNext
+      ? "Auto-siguiente episodio activado (clic para desactivar)"
+      : "Auto-siguiente episodio desactivado (clic para activar)";
+  }
+
+  function toggleAutoNext() {
+    savedAutoNext = !savedAutoNext;
+    try { localStorage.setItem("gp_auto_next_v1", savedAutoNext ? "1" : "0"); } catch (_) {}
+    var bridge = getAppBridge();
+    var st = bridge && typeof bridge.getState === "function" ? bridge.getState() : {};
+    syncAutoNextButton(st);
+    showToast(savedAutoNext ? "Auto-siguiente episodio: Activado" : "Auto-siguiente episodio: Desactivado", 2000);
+    if (!savedAutoNext && state.upNextTimer) {
+      clearUpNextTimer();
+      renderUpNextCard(st, 0, true);
+    }
+  }
+
+  /* ponytail: heuristic intro jump (+85s anime/kids, +60s series) during opening window [2s..240s];
+     honors explicit st.introStart/st.introEnd when available; upgrade to intro-marker DB if upstream adds one. */
+  function computeSkipIntro(curSec, durSec, st) {
+    if (!st || !(st.isSeries || st.isAnimeOrKids)) return null;
+    if (state.introSkipped || state.introDismissed) return null;
+    var cur = Math.max(0, Number(curSec) || 0);
+    var dur = Math.max(0, Number(durSec) || 0);
+
+    var explicitStart = Number(st.introStart);
+    var explicitEnd = Number(st.introEnd);
+    if (isFinite(explicitStart) && isFinite(explicitEnd) && explicitEnd > explicitStart + 5) {
+      if (cur >= explicitStart && cur < explicitEnd - 3) {
+        return {
+          targetSec: Math.floor(explicitEnd),
+          deltaSec: Math.max(1, Math.floor(explicitEnd - cur))
+        };
+      }
+      return null;
+    }
+
+    var jumpSec = st.isAnimeOrKids ? 85 : 60;
+    if (cur < 2 || cur > 240) return null;
+    if (dur > 0 && dur < 300) return null;
+    if (dur > 0 && (cur + jumpSec >= dur - 60)) return null;
+    var target = Math.floor(cur + jumpSec);
+    if (dur > 60) target = Math.min(target, Math.floor(dur - 30));
+    return { targetSec: target, deltaSec: jumpSec };
+  }
+
+  function updateSkipIntroUI(st) {
+    if (!skipIntroWrap || !state.active || state.phase === "ADVANCING") {
+      hideSkipIntro();
+      return;
+    }
+    var cur = getCurrentSec();
+    var dur = state.hasConfirmedDuration ? state.durationSec : getDisplayDuration();
+    var info = computeSkipIntro(cur, dur, st);
+    if (!info) {
+      hideSkipIntro();
+      return;
+    }
+    state.skipIntroVisible = true;
+    state.skipIntroTargetSec = info.targetSec;
+    if (skipIntroDeltaEl) skipIntroDeltaEl.textContent = "+" + info.deltaSec + "s";
+    skipIntroWrap.classList.add("is-shown");
+  }
+
+  function triggerSkipIntro() {
+    if (!state.active || !state.skipIntroVisible || state.skipIntroTargetSec <= 0) return false;
+    var target = state.skipIntroTargetSec;
+    state.introSkipped = true;
+    hideSkipIntro();
+    performSeek(target);
+    showToast("Intro saltada → " + fmt(target), 2200);
+    return true;
+  }
+
+  function renderUpNextCard(st, countdownSec, manualOnly) {
+    if (!upNextCard) return;
+    var epLabel = (st && st.nextEpisodeLabel) || "Siguiente episodio";
+    var epTitle = (st && st.nextEpisodeTitle) || (st && st.title) || "";
+    if (upNextEyebrow) {
+      upNextEyebrow.textContent = manualOnly
+        ? "SIGUIENTE EPISODIO"
+        : ("SIGUIENTE EPISODIO EN " + Math.max(1, Math.ceil(countdownSec)) + "s");
+    }
+    if (upNextTitleEl) upNextTitleEl.textContent = epLabel;
+    if (upNextSubEl) {
+      upNextSubEl.textContent = epTitle && epTitle !== epLabel ? epTitle : "";
+      upNextSubEl.style.display = upNextSubEl.textContent ? "" : "none";
+    }
+    if (upNextPlayBtn) {
+      upNextPlayBtn.textContent = manualOnly
+        ? "▶ Reproducir siguiente"
+        : ("▶ Reproducir ahora (" + Math.max(1, Math.ceil(countdownSec)) + "s)");
+    }
+    if (upNextCancelBtn) {
+      upNextCancelBtn.textContent = manualOnly ? "Cerrar" : "Cancelar";
+    }
+    if (upNextBarFill) {
+      var totalWin = state.upNextTimer ? 5 : 15;
+      var pct = manualOnly ? 0 : Math.max(0, Math.min(100, ((totalWin - Math.max(0, countdownSec)) / totalWin) * 100));
+      upNextBarFill.style.width = pct.toFixed(1) + "%";
+    }
+    state.upNextVisible = true;
+    upNextCard.classList.add("is-shown");
+  }
+
+  function cancelUpNext() {
+    state.upNextCancelled = true;
+    hideUpNext();
+    showToast("Auto-siguiente cancelado", 1800);
+  }
+
+  function startPostEndCountdown(st) {
+    if (!st || !st.hasNextEpisode || state.upNextCancelled || state.phase === "ADVANCING") return;
+    if (!savedAutoNext) {
+      renderUpNextCard(st, 0, true);
+      return;
+    }
+    clearUpNextTimer();
+    state.upNextCountdownSec = 5;
+    renderUpNextCard(st, state.upNextCountdownSec, false);
+    state.upNextTimer = setInterval(function () {
+      if (!state.active || state.upNextCancelled || state.phase === "ADVANCING") {
+        clearUpNextTimer();
+        return;
+      }
+      state.upNextCountdownSec -= 1;
+      if (state.upNextCountdownSec <= 0) {
+        clearUpNextTimer();
+        triggerNextEpisode(false);
+      } else {
+        renderUpNextCard(st, state.upNextCountdownSec, false);
+      }
+    }, 1000);
+  }
+
+  function updateUpNextUI(st) {
+    if (!upNextCard || !state.active || state.phase === "ADVANCING") {
+      hideUpNext();
+      return;
+    }
+    if (!st || !st.hasNextEpisode || state.upNextCancelled) {
+      if (state.upNextVisible) hideUpNext();
+      return;
+    }
+    if (state.upNextTimer) return; // post-end countdown already driving the card
+    if (!state.hasConfirmedDuration || state.durationSec <= 120) return;
+
+    var cur = getCurrentSec();
+    var remaining = state.durationSec - cur;
+    if (remaining <= 15 && remaining > 0 && state.maxPlayedSec >= 15) {
+      state.upNextShownInCredits = true;
+      renderUpNextCard(st, remaining, !savedAutoNext);
+    } else if (remaining > 20 && state.upNextVisible) {
+      state.upNextShownInCredits = false;
+      hideUpNext();
+    }
+  }
+
   function resetForNewEpisode(uid) {
     clearDurPoll();
+    hideSkipIntro();
+    hideUpNext();
     if (state.relayId) state.ignoredRelayId = state.relayId;
     state.phase = "LOADING";
     state.episodeUid = uid || "";
@@ -253,6 +530,10 @@
     state.lastRawVideoTime = -1;
     state.scrubbing = false;
     state.speedIdx = 0;
+    state.introSkipped = false;
+    state.introDismissed = false;
+    state.upNextCancelled = false;
+    state.upNextShownInCredits = false;
     window.__xuperStreamDuration = 0;
     window.__xtLastValidVodTime = 0;
     if (video) {
@@ -284,6 +565,7 @@
     if (nextBtn) {
       nextBtn.classList.toggle("is-shown", !!st.hasNextEpisode);
     }
+    syncAutoNextButton(st);
     if (engineBadgeEl) {
       var eng = window.XuperDesktopMedia && window.XuperDesktopMedia.current && window.XuperDesktopMedia.current(video);
       var label = "Google Player";
@@ -295,91 +577,29 @@
   }
 
   function ensureAudioChain() {
-    if (audioFailed || !video) return false;
-    if (audioCtx && gainNode) {
-      if (audioCtx.state === "suspended") {
-        try { audioCtx.resume(); } catch (_) {}
-      }
-      return true;
-    }
-    try {
-      var AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) { audioFailed = true; return false; }
-      audioCtx = new AC();
-      audioSrc = audioCtx.createMediaElementSource(video);
-      lowFilter = audioCtx.createBiquadFilter();
-      lowFilter.type = "lowshelf";
-      lowFilter.frequency.value = 100;
-      midFilter = audioCtx.createBiquadFilter();
-      midFilter.type = "peaking";
-      midFilter.frequency.value = 2500;
-      midFilter.Q.value = 1.0;
-      highFilter = audioCtx.createBiquadFilter();
-      highFilter.type = "highshelf";
-      highFilter.frequency.value = 7500;
-      compNode = audioCtx.createDynamicsCompressor();
-      gainNode = audioCtx.createGain();
-      audioSrc.connect(lowFilter);
-      lowFilter.connect(midFilter);
-      midFilter.connect(highFilter);
-      highFilter.connect(compNode);
-      compNode.connect(gainNode);
-      gainNode.connect(audioCtx.destination);
-      return true;
-    } catch (_) {
-      audioFailed = true;
-      return false;
-    }
+    /* ponytail: WebView2 silences cross-origin <video> to 0.0 once bound to
+       AudioContext.createMediaElementSource without CORS; keep native audio pipeline
+       so local relay, proxy, and external CDN streams always output sound. */
+    audioFailed = true;
+    return false;
   }
 
   function applyAudioSettings(volPct, preset, silentToast) {
-    savedVolPct = Math.max(0, Math.min(200, Math.round(Number(volPct) || 0)));
+    savedVolPct = Math.max(0, Math.min(100, Math.round(Number(volPct) || 0)));
     if (preset && /^(normal|voice|cinema|night)$/.test(preset)) savedPreset = preset;
     try {
       localStorage.setItem("gp_audio_vol_pct", String(savedVolPct));
       localStorage.setItem("gp_audio_preset", savedPreset);
     } catch (_) {}
 
-    var needWebAudio = savedVolPct > 100 || savedPreset !== "normal" || !!audioCtx;
-    var hasChain = needWebAudio ? ensureAudioChain() : false;
     if (video) {
       video.muted = savedVolPct === 0;
-      if (hasChain && gainNode) {
-        video.volume = 1;
-        gainNode.gain.value = savedVolPct / 100;
-        if (savedPreset === "voice") {
-          lowFilter.gain.value = -3;
-          midFilter.gain.value = 5.5;
-          highFilter.gain.value = 1.5;
-          compNode.threshold.value = -20;
-          compNode.ratio.value = 3;
-        } else if (savedPreset === "cinema") {
-          lowFilter.gain.value = 5.5;
-          midFilter.gain.value = 0;
-          highFilter.gain.value = 3.5;
-          compNode.threshold.value = -16;
-          compNode.ratio.value = 2;
-        } else if (savedPreset === "night") {
-          lowFilter.gain.value = -2;
-          midFilter.gain.value = 3.5;
-          highFilter.gain.value = 0;
-          compNode.threshold.value = -32;
-          compNode.ratio.value = 8;
-        } else {
-          lowFilter.gain.value = 0;
-          midFilter.gain.value = 0;
-          highFilter.gain.value = 0;
-          compNode.threshold.value = -6;
-          compNode.ratio.value = 1;
-        }
-      } else {
-        video.volume = Math.min(1, savedVolPct / 100);
-      }
+      video.volume = Math.max(0, Math.min(1, savedVolPct / 100));
     }
     if (volSlider) volSlider.value = String(savedVolPct);
     if (volPctEl) {
       volPctEl.textContent = savedVolPct + "%";
-      volPctEl.classList.toggle("is-boost", savedVolPct > 100);
+      volPctEl.classList.remove("is-boost");
     }
     if (muteBtn) {
       muteBtn.textContent = savedVolPct === 0 ? "🔇" : (savedVolPct < 60 ? "🔉" : "🔊");
@@ -395,8 +615,7 @@
       }
     }
     if (!silentToast) {
-      var names = { normal: "Normal", voice: "Voces claras", cinema: "Cine / Bajos", night: "Nocturno" };
-      showToast("Sonido: " + (names[savedPreset] || "Normal") + " · " + savedVolPct + "%", 1600);
+      showToast("Volumen: " + savedVolPct + "%", 1600);
     }
   }
 
@@ -543,6 +762,7 @@
     var now = Date.now();
     var curNow = Math.max(getCurrentSec(), state.maxPlayedSec);
     if (!isManual) {
+      if (!savedAutoNext || state.upNextCancelled) return;
       if (state.phase !== "PLAYING") return;
       if (state.realElapsedSec < 2) return;
       if ((now - state.lastAutoAdvAt) < 4000) return;
@@ -560,6 +780,11 @@
       }
     }
 
+    hideSkipIntro();
+    hideUpNext();
+    if (window.XuperLibrary) {
+      try { window.XuperLibrary.flushProgress(true, true, false); } catch (_) {}
+    }
     if (state.relayId) state.ignoredRelayId = state.relayId;
     state.phase = "ADVANCING";
     state.lastAutoAdvAt = now;
@@ -586,17 +811,21 @@
         updateHeaderInfo();
         showControls();
       } else {
+        setGpHudHidden(false);
         clearDurPoll();
+        hideSkipIntro();
+        hideUpNext();
         showToast("", 0);
       }
     }
     if (!state.active) return;
 
     var bridge = getAppBridge();
+    var bridgeSt = {};
     if (bridge && typeof bridge.getState === "function") {
-      var st = bridge.getState();
-      if (st.episodeUid && st.episodeUid !== state.episodeUid) {
-        resetForNewEpisode(st.episodeUid);
+      bridgeSt = bridge.getState() || {};
+      if (bridgeSt.episodeUid && bridgeSt.episodeUid !== state.episodeUid) {
+        resetForNewEpisode(bridgeSt.episodeUid);
       }
     }
 
@@ -610,6 +839,7 @@
         if (info.id !== state.ignoredRelayId) {
           if (info.id !== state.relayId) {
             state.relayId = info.id;
+            state.relayPort = info.port || 8795;
             state.durationSec = 0;
             state.hasConfirmedDuration = false;
             pollRelayDuration(info.id, 10);
@@ -629,12 +859,17 @@
       window.__xuperStreamDuration = video.duration;
     }
 
+    updateSkipIntroUI(bridgeSt);
+    updateUpNextUI(bridgeSt);
+
     /* Detector de fin de capítulo solo cuando el capítulo actual está en PLAYING con duración confirmada */
     if (state.phase === "PLAYING" && !state.scrubbing && video && !video.paused && state.hasConfirmedDuration && state.durationSec > 60) {
       var cur = getCurrentSec();
       if (cur >= state.durationSec - 1.0 && state.realElapsedSec >= 2 && state.maxPlayedSec >= 15) {
-        triggerNextEpisode(false);
-        return;
+        if (savedAutoNext && !state.upNextCancelled) {
+          triggerNextEpisode(false);
+          return;
+        }
       }
     }
 
@@ -662,6 +897,23 @@
         '<span class="gp-engine-badge" id="gp-engine-badge">Google Player</span>' +
       '</div>' +
       '<div class="gp-toast" id="gp-toast"></div>' +
+      '<div class="gp-skip-intro" id="gp-skip-intro">' +
+        '<button type="button" class="gp-skip-intro-btn" id="gp-skip-intro-btn" title="Saltar intro (S)">' +
+          '<span>⏭ Saltar intro</span>' +
+          '<span class="gp-skip-intro-delta" id="gp-skip-intro-delta">+60s</span>' +
+        '</button>' +
+        '<button type="button" class="gp-skip-intro-dismiss" id="gp-skip-intro-dismiss" title="Ocultar" aria-label="Ocultar">×</button>' +
+      '</div>' +
+      '<div class="gp-upnext" id="gp-upnext-card" role="dialog" aria-label="Siguiente episodio">' +
+        '<div class="gp-upnext-eyebrow" id="gp-upnext-eyebrow">SIGUIENTE EPISODIO</div>' +
+        '<div class="gp-upnext-title" id="gp-upnext-title"></div>' +
+        '<div class="gp-upnext-sub" id="gp-upnext-sub"></div>' +
+        '<div class="gp-upnext-bar"><div class="gp-upnext-bar-fill" id="gp-upnext-bar-fill"></div></div>' +
+        '<div class="gp-upnext-actions">' +
+          '<button type="button" class="gp-upnext-play" id="gp-upnext-play">▶ Reproducir ahora</button>' +
+          '<button type="button" class="gp-upnext-cancel" id="gp-upnext-cancel">Cancelar</button>' +
+        '</div>' +
+      '</div>' +
       '<div class="gp-bottom">' +
         '<div class="gp-seek-wrap" id="gp-seek-wrap">' +
           '<div class="gp-seek-tooltip" id="gp-seek-tooltip">00:00:00</div>' +
@@ -677,11 +929,12 @@
             '<button type="button" class="gp-btn" id="gp-btn-rew" title="Retroceder 10s (←)">↺ 10s</button>' +
             '<button type="button" class="gp-btn" id="gp-btn-fwd" title="Adelantar 10s (→)">10s ↻</button>' +
             '<button type="button" class="gp-btn gp-btn-next" id="gp-btn-next" title="Siguiente capítulo (N)">⏭ Siguiente</button>' +
+            '<button type="button" class="gp-btn gp-btn-autonext" id="gp-btn-autonext" title="Auto-siguiente episodio">Auto ⏭ ON</button>' +
             '<div class="gp-time"><span id="gp-cur-time">00:00:00</span><span class="gp-time-sep">/</span><span id="gp-tot-time">--:--</span></div>' +
           '</div>' +
           '<div class="gp-group">' +
             '<button type="button" class="gp-btn" id="gp-btn-mute" title="Silenciar (M)">🔊</button>' +
-            '<input type="range" class="gp-vol-slider" id="gp-vol-slider" min="0" max="200" step="5" value="100" title="Volumen hasta 200%" />' +
+            '<input type="range" class="gp-vol-slider" id="gp-vol-slider" min="0" max="100" step="5" value="100" title="Volumen" />' +
             '<span class="gp-vol-pct" id="gp-vol-pct">100%</span>' +
             '<div class="gp-audio-wrap">' +
               '<button type="button" class="gp-btn" id="gp-btn-audio" title="Opciones de sonido y amplificador">🎧 Sonido</button>' +
@@ -737,6 +990,18 @@
     seekTooltip = document.getElementById("gp-seek-tooltip");
     playBtn = document.getElementById("gp-btn-play");
     nextBtn = document.getElementById("gp-btn-next");
+    autoNextBtn = document.getElementById("gp-btn-autonext");
+    skipIntroWrap = document.getElementById("gp-skip-intro");
+    skipIntroBtn = document.getElementById("gp-skip-intro-btn");
+    skipIntroDismissBtn = document.getElementById("gp-skip-intro-dismiss");
+    skipIntroDeltaEl = document.getElementById("gp-skip-intro-delta");
+    upNextCard = document.getElementById("gp-upnext-card");
+    upNextEyebrow = document.getElementById("gp-upnext-eyebrow");
+    upNextTitleEl = document.getElementById("gp-upnext-title");
+    upNextSubEl = document.getElementById("gp-upnext-sub");
+    upNextBarFill = document.getElementById("gp-upnext-bar-fill");
+    upNextPlayBtn = document.getElementById("gp-upnext-play");
+    upNextCancelBtn = document.getElementById("gp-upnext-cancel");
     curTimeEl = document.getElementById("gp-cur-time");
     totTimeEl = document.getElementById("gp-tot-time");
     muteBtn = document.getElementById("gp-btn-mute");
@@ -798,13 +1063,29 @@
 
     function toggleFs() {
       try {
+        var api = window.xuperDesktopInfo;
+        if (api && typeof api.toggleFullscreen === "function") {
+          Promise.resolve(api.toggleFullscreen()).then(function () {
+            if (state.active) showControls();
+          }).catch(function () {});
+          return;
+        }
         if (!document.fullscreenElement) {
           (document.documentElement.requestFullscreen || screenPlayer.requestFullscreen).call(document.documentElement);
         } else {
           document.exitFullscreen();
         }
       } catch (_) {}
+      if (state.active) showControls();
     }
+    function onFsChange() {
+      if (!state.active) return;
+      if (audioMenu) audioMenu.classList.remove("is-open");
+      if (qualMenu) qualMenu.classList.remove("is-open");
+      showControls();
+    }
+    document.addEventListener("fullscreenchange", onFsChange);
+    window.addEventListener("xuper-fullscreen-change", onFsChange);
 
     document.getElementById("gp-btn-back").addEventListener("click", function (ev) {
       ev.stopPropagation();
@@ -817,6 +1098,11 @@
     document.getElementById("gp-btn-rew").addEventListener("click", function (ev) { ev.stopPropagation(); performSeek(getCurrentSec() - 10); });
     document.getElementById("gp-btn-fwd").addEventListener("click", function (ev) { ev.stopPropagation(); performSeek(getCurrentSec() + 10); });
     nextBtn.addEventListener("click", function (ev) { ev.stopPropagation(); triggerNextEpisode(true); });
+    if (autoNextBtn) autoNextBtn.addEventListener("click", function (ev) { ev.stopPropagation(); toggleAutoNext(); });
+    if (skipIntroBtn) skipIntroBtn.addEventListener("click", function (ev) { ev.stopPropagation(); triggerSkipIntro(); });
+    if (skipIntroDismissBtn) skipIntroDismissBtn.addEventListener("click", function (ev) { ev.stopPropagation(); state.introDismissed = true; hideSkipIntro(); });
+    if (upNextPlayBtn) upNextPlayBtn.addEventListener("click", function (ev) { ev.stopPropagation(); triggerNextEpisode(true); });
+    if (upNextCancelBtn) upNextCancelBtn.addEventListener("click", function (ev) { ev.stopPropagation(); cancelUpNext(); });
 
     muteBtn.addEventListener("click", function (ev) {
       ev.stopPropagation();
@@ -882,7 +1168,10 @@
       ev.stopPropagation();
       state.speedIdx = (state.speedIdx + 1) % SPEEDS.length;
       var spd = SPEEDS[state.speedIdx];
-      try { video.playbackRate = spd; } catch (_) {}
+      try {
+        video.preservesPitch = true;
+        video.playbackRate = spd;
+      } catch (_) {}
       speedBtn.textContent = spd + "x";
       showToast("Velocidad " + spd + "x", 1400);
     });
@@ -971,7 +1260,7 @@
       }
       lastTapTime = now;
       if (overlay.classList.contains("gp-hidden")) showControls();
-      else overlay.classList.add("gp-hidden");
+      else setGpHudHidden(true);
     }, { passive: false });
 
     clickZone.addEventListener("click", function (ev) {
@@ -1118,6 +1407,19 @@
       showControls();
     });
 
+    function syncPlaybackRateOnReady() {
+      if (!state.active || !video) return;
+      var spd = SPEEDS[state.speedIdx] || 1;
+      try {
+        video.preservesPitch = true;
+        if (Math.abs((Number(video.playbackRate) || 1) - spd) > 0.01) {
+          video.playbackRate = spd;
+        }
+      } catch (_) {}
+    }
+    video.addEventListener("loadedmetadata", syncPlaybackRateOnReady);
+    video.addEventListener("playing", syncPlaybackRateOnReady);
+
     video.addEventListener("timeupdate", function () {
       if (!state.active || state.phase === "ADVANCING") return;
       var raw = getRawSrc();
@@ -1140,7 +1442,20 @@
 
     video.addEventListener("ended", function () {
       if (!state.active) return;
-      triggerNextEpisode(false);
+      var bridge = getAppBridge();
+      var st = bridge && typeof bridge.getState === "function" ? bridge.getState() : {};
+      if (!st || !st.hasNextEpisode) return;
+      var curNow = Math.max(getCurrentSec(), state.maxPlayedSec);
+      if (state.hasConfirmedDuration && state.durationSec > 120 && curNow < state.durationSec - 30) {
+        triggerNextEpisode(false); // triggers premature-disconnect reconnect
+        return;
+      }
+      if (curNow < 15) return;
+      if (state.upNextShownInCredits && savedAutoNext && !state.upNextCancelled) {
+        triggerNextEpisode(false);
+      } else {
+        startPostEndCountdown(st);
+      }
     });
 
     /* Atajos de teclado cuando el Google Player VOD está activo */
@@ -1170,6 +1485,9 @@
       } else if (k === "n" || k === "N") {
         ev.preventDefault(); ev.stopPropagation();
         triggerNextEpisode(true);
+      } else if ((k === "s" || k === "S") && state.skipIntroVisible) {
+        ev.preventDefault(); ev.stopPropagation();
+        triggerSkipIntro();
       }
     }, true);
 
@@ -1181,6 +1499,11 @@
     sync: syncActiveState,
     showToast: showToast,
     togglePlay: function () { if (typeof window.__gpTogglePlay === "function") window.__gpTogglePlay(); },
+    toggleAutoNext: toggleAutoNext,
+    getAutoNext: function () { return savedAutoNext; },
+    skipIntro: triggerSkipIntro,
+    cancelUpNext: cancelUpNext,
+    nextEpisode: function () { triggerNextEpisode(true); },
     isActive: function () { return state.active; }
   };
 

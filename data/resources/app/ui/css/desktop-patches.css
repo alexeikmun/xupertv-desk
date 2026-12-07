@@ -1014,8 +1014,18 @@ button,
 }
 #screen-player .player-vod-infobar:not(.dpb-mouse-visible):not(.is-visible),
 #screen-player .player-infobar:not(.dpb-mouse-visible):not(.is-active),
-#screen-player .desktop-player-tools:not(.is-visible) {
+#screen-player .desktop-player-tools:not(.is-visible),
+#screen-player.player-hud-hidden .player-vod-infobar,
+#screen-player.player-hud-hidden .player-infobar,
+#screen-player.player-hud-hidden .desktop-player-tools,
+body.player-hud-hidden #stv-global-back {
+  opacity: 0 !important;
   visibility: hidden !important;
+  pointer-events: none !important;
+}
+#screen-player.is-active.player-hud-hidden,
+#screen-player.is-active.player-hud-hidden video {
+  cursor: none !important;
 }
 
 /* === GPU LAYER ISOLATION FOR 2-CORE CPU + NVIDIA GT 1030 === */

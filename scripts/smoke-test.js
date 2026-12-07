@@ -59,6 +59,7 @@ async function run() {
     "data/resources/app/ui/js/desktop-controls.js",
     "data/resources/app/ui/js/desktop-library.js",
     "data/resources/app/ui/js/desktop-video-intercept.js",
+    "data/resources/app/ui/js/google-player.js",
     "sidecar/db.js",
     "sidecar/entry.js",
     "scripts/prepare-tauri.js",
@@ -73,6 +74,15 @@ async function run() {
 
   // 1c. Direct SQLite library persistence unit tests (schema, migrations, dedup, completion, history, favorites)
   runLibraryDbTests();
+
+  // 1d. Series Auto-Next Episode + Skip Intro regression tests (google-player.js)
+  runSeriesPlayerFeatureTests();
+
+  // 1d2. Fullscreen HUD auto-hide regression tests (desktop-controls + touch-and-back + google-player)
+  runFullscreenHudHideTests();
+
+  // 1e. Audio-Video synchronization regression tests (real FFmpeg flash-vs-beep measurement)
+  runAvSyncRegressionTests();
 
   // 2. Verify sidecar binary boots, handles port fallback on EADDRINUSE, enforces auth/SSRF, exits cleanly
   const sidecarExe = path.join(root, "src-tauri", "binaries", "xuper-service.exe");
@@ -548,6 +558,491 @@ function runLibraryDbTests() {
     console.log("[smoke] SQLite LibraryDB unit tests OK (migrations, dedup, completion, history, favorites)");
   } finally {
     try { db.close(); } catch (_) {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+  }
+}
+
+function runSeriesPlayerFeatureTests() {
+  function makeClassList(initial) {
+    const s = new Set(initial || []);
+    return {
+      add: (...c) => c.forEach((x) => s.add(x)),
+      remove: (...c) => c.forEach((x) => s.delete(x)),
+      toggle: (c, f) => (f === undefined ? (s.has(c) ? (s.delete(c), false) : (s.add(c), true)) : (f ? (s.add(c), true) : (s.delete(c), false))),
+      contains: (c) => s.has(c),
+    };
+  }
+  const byId = {};
+  function makeEl(tag, id, classes) {
+    const listeners = {};
+    const el = {
+      tagName: String(tag || "DIV").toUpperCase(),
+      id: id || "",
+      classList: makeClassList(classes),
+      style: {},
+      children: [],
+      textContent: "",
+      title: "",
+      value: "100",
+      paused: false,
+      muted: false,
+      volume: 1,
+      playbackRate: 1,
+      currentTime: 0,
+      duration: 1500,
+      readyState: 4,
+      videoWidth: 1920,
+      videoHeight: 1080,
+      src: "https://cdn.example.com/ep1.mp4",
+      __xtRawSrc: "https://cdn.example.com/ep1.mp4",
+      buffered: { length: 0, start: () => 0, end: () => 0 },
+      _innerHTML: "",
+      get innerHTML() { return this._innerHTML; },
+      set innerHTML(v) {
+        this._innerHTML = String(v || "");
+        const re = /\bid=["']([^"']+)["']/g;
+        let m;
+        while ((m = re.exec(this._innerHTML)) !== null) {
+          if (!byId[m[1]]) makeEl("div", m[1], []);
+        }
+      },
+      getBoundingClientRect: () => ({ left: 0, width: 1000, top: 0, height: 20 }),
+      setAttribute(k, v) { this[k] = v; },
+      getAttribute(k) { return this[k] || null; },
+      appendChild(c) { this.children.push(c); if (c.id) byId[c.id] = c; return c; },
+      querySelectorAll() { return []; },
+      addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+      dispatchEvent(ev) { for (const fn of (listeners[ev.type] || []).slice()) fn.call(this, ev); },
+      play() { this.paused = false; return Promise.resolve(); },
+      pause() { this.paused = true; },
+      load() {},
+    };
+    if (id) byId[id] = el;
+    return el;
+  }
+
+  const screenPlayer = makeEl("div", "screen-player", ["screen", "is-active"]);
+  const video = makeEl("video", "player-video", ["player-video"]);
+  screenPlayer.appendChild(video);
+
+  let bridgeState = {
+    screen: "player",
+    mode: "vod",
+    title: "Movie Only",
+    episodeUid: "m1|",
+    episodeLabel: "",
+    hasNextEpisode: false,
+    isSeries: false,
+    isAnimeOrKids: false,
+    catalogDuration: 5400,
+  };
+  let nextCalls = 0;
+
+  const timers = [];
+  const winListeners = {};
+  const lsMap = {};
+  const ctx = {
+    console, URL, Math, Number, String, Array, Object, Date, Promise, RegExp, parseInt, isFinite, isNaN,
+    setTimeout: (fn) => { timers.push(fn); return timers.length; },
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    localStorage: {
+      getItem: (k) => (k in lsMap ? lsMap[k] : null),
+      setItem: (k, v) => { lsMap[k] = String(v); },
+    },
+    document: {
+      readyState: "complete",
+      body: makeEl("body"),
+      fullscreenElement: null,
+      getElementById: (id) => byId[id] || null,
+      createElement: (tag) => makeEl(tag),
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    navigator: {},
+    __xuperPlayerBridge: {
+      getState: () => bridgeState,
+      nextEpisode: () => { nextCalls++; },
+    },
+    addEventListener(ev, fn) { (winListeners[ev] = winListeners[ev] || []).push(fn); },
+    dispatchEvent(ev) { for (const fn of (winListeners[ev.type] || []).slice()) fn(ev); },
+  };
+  ctx.window = ctx;
+  ctx.self = ctx;
+
+  const gpCode = fs.readFileSync(path.join(root, "data/resources/app/ui/js/google-player.js"), "utf8");
+  vm.runInNewContext(gpCode, ctx, { filename: "google-player.js" });
+
+  // Helper to simulate real playback ticks so phase becomes PLAYING and maxPlayedSec advances
+  function tickPlay(sec) {
+    video.currentTime = sec;
+    video.dispatchEvent({ type: "timeupdate" });
+    video.currentTime = sec + 1;
+    video.dispatchEvent({ type: "timeupdate" });
+    video.currentTime = sec + 2;
+    video.dispatchEvent({ type: "timeupdate" });
+    video.currentTime = sec;
+    ctx.XuperGooglePlayer.sync();
+  }
+
+  // 1. Movie: Skip Intro hidden, Auto-Next hidden
+  ctx.XuperGooglePlayer.sync();
+  tickPlay(10);
+  assert.equal(byId["gp-skip-intro"].classList.contains("is-shown"), false, "movie must not show Skip Intro");
+  assert.equal(byId["gp-btn-autonext"].classList.contains("is-shown"), false, "movie must not show Auto-Next toggle");
+
+  // 2. TV Series: Skip Intro (+60s) appears, S key jumps +60s and hides pill
+  bridgeState = {
+    screen: "player",
+    mode: "vod",
+    title: "Dark",
+    episodeUid: "s1|e1",
+    episodeLabel: "T1 · Cap. 1",
+    hasNextEpisode: true,
+    nextEpisodeLabel: "T1 · Cap. 2",
+    nextEpisodeTitle: "Mentiras",
+    isSeries: true,
+    isAnimeOrKids: false,
+    catalogDuration: 1500,
+  };
+  ctx.XuperGooglePlayer.sync();
+  tickPlay(15);
+  assert.equal(byId["gp-skip-intro"].classList.contains("is-shown"), true, "series must show Skip Intro at 15s");
+  assert.equal(byId["gp-skip-intro-delta"].textContent, "+60s");
+  assert.equal(byId["gp-btn-autonext"].classList.contains("is-shown"), true, "series must show Auto-Next toggle");
+
+  // Press 'S' to trigger Skip Intro -> seeks to 75s and hides pill
+  ctx.dispatchEvent({
+    type: "keydown", key: "s", target: video,
+    preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {},
+  });
+  assert.equal(video.currentTime, 75, "Skip Intro must seek +60s for TV series");
+  assert.equal(byId["gp-skip-intro"].classList.contains("is-shown"), false, "Skip Intro must hide after skipping");
+
+  // 3. Up Next countdown appears in final 15s; Cancel blocks auto-advance
+  tickPlay(1490);
+  assert.equal(byId["gp-upnext-card"].classList.contains("is-shown"), true, "Up Next card must show with <=15s remaining");
+  assert.equal(byId["gp-upnext-title"].textContent, "T1 · Cap. 2");
+  assert.equal(byId["gp-upnext-sub"].textContent, "Mentiras");
+
+  ctx.XuperGooglePlayer.cancelUpNext();
+  assert.equal(byId["gp-upnext-card"].classList.contains("is-shown"), false, "Cancel must hide Up Next card");
+  video.currentTime = 1499.5;
+  ctx.XuperGooglePlayer.sync();
+  assert.equal(nextCalls, 0, "Cancelled Up Next must not auto-advance");
+
+  // 4. Anime episode: Skip Intro defaults to +85s; uncancelled credits auto-advance at <1s remaining
+  bridgeState = {
+    screen: "player",
+    mode: "vod",
+    title: "Attack on Titan",
+    episodeUid: "a1|e2",
+    episodeLabel: "Cap. 2",
+    hasNextEpisode: true,
+    nextEpisodeLabel: "Cap. 3",
+    nextEpisodeTitle: "Una luz tenue",
+    isSeries: true,
+    isAnimeOrKids: true,
+    catalogDuration: 1440,
+  };
+  video.duration = 1440;
+  ctx.XuperGooglePlayer.sync();
+  tickPlay(20);
+  assert.equal(byId["gp-skip-intro-delta"].textContent, "+85s", "anime Skip Intro must default to +85s");
+  ctx.XuperGooglePlayer.skipIntro();
+  assert.equal(video.currentTime, 105, "anime Skip Intro must jump 20 + 85 = 105s");
+
+  // Advance near end without cancel -> auto-next fires
+  tickPlay(1430);
+  assert.equal(byId["gp-upnext-card"].classList.contains("is-shown"), true);
+  video.currentTime = 1439.5;
+  ctx.XuperGooglePlayer.sync();
+  assert.equal(nextCalls, 1, "Auto-Next ON must auto-advance at end of episode");
+
+  // 5. Toggle Auto-Next OFF persists to localStorage and prevents auto-advance
+  ctx.XuperGooglePlayer.toggleAutoNext();
+  assert.equal(ctx.XuperGooglePlayer.getAutoNext(), false);
+  assert.equal(lsMap["gp_auto_next_v1"], "0");
+  ctx.XuperGooglePlayer.resetEpisode("a1|e3");
+  tickPlay(1430);
+  video.currentTime = 1439.5;
+  ctx.XuperGooglePlayer.sync();
+  assert.equal(nextCalls, 1, "Auto-Next OFF must not auto-advance");
+
+  console.log("[smoke] Series Auto-Next Episode + Skip Intro tests OK (5 scenarios)");
+}
+
+function runFullscreenHudHideTests() {
+  function makeClassList(initial) {
+    const s = new Set(initial || []);
+    return {
+      add(...cs) { cs.forEach((c) => s.add(c)); },
+      remove(...cs) { cs.forEach((c) => s.delete(c)); },
+      contains(c) { return s.has(c); },
+      toggle(c, force) {
+        const on = force === undefined ? !s.has(c) : !!force;
+        if (on) s.add(c); else s.delete(c);
+        return on;
+      },
+    };
+  }
+  function makeEl(id, classes) {
+    const ls = {};
+    return {
+      id: id || "",
+      className: "",
+      dataset: {},
+      style: {},
+      textContent: "",
+      innerHTML: "",
+      children: [],
+      classList: makeClassList(classes),
+      appendChild(c) { this.children.push(c); return c; },
+      insertBefore(c) { this.children.unshift(c); return c; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      addEventListener(ev, fn) { (ls[ev] = ls[ev] || []).push(fn); },
+      dispatchEvent(ev) { for (const fn of (ls[ev.type] || []).slice()) fn(ev); },
+      getBoundingClientRect() { return { left: 0, width: 1000, top: 0, height: 40 }; },
+      setAttribute() {},
+    };
+  }
+
+  // 1. touch-and-back.js must hide #stv-global-back when player-hud-hidden or gp-vod-active
+  const appEl = makeEl("app");
+  const playerEl = makeEl("screen-player", ["is-active"]);
+  const bodyEl = makeEl("body");
+  const byId = { app: appEl, "screen-player": playerEl };
+  let syncTick = null;
+  const tbCtx = {
+    console,
+    navigator: { maxTouchPoints: 0 },
+    localStorage: { getItem: () => null, setItem() {} },
+    setInterval(fn) { syncTick = fn; return 1; },
+    clearInterval() {},
+    addEventListener() {},
+    KeyboardEvent: function (t, o) { return Object.assign({ type: t }, o); },
+    document: {
+      readyState: "complete",
+      body: bodyEl,
+      getElementById: (id) => byId[id] || (appEl.children.find((c) => c.id === id) || null),
+      createElement: () => makeEl(""),
+      querySelector: () => null,
+      addEventListener() {},
+      dispatchEvent() {},
+    },
+  };
+  tbCtx.window = tbCtx;
+  vm.runInNewContext(fs.readFileSync(path.join(root, "data/resources/app/ui/js/touch-and-back.js"), "utf8"), tbCtx, { filename: "touch-and-back.js" });
+  const backBtn = appEl.children.find((c) => c.id === "stv-global-back");
+  assert.ok(backBtn, "stv-global-back must mount");
+  assert.equal(backBtn.classList.contains("is-visible"), true, "visible while Live TV HUD is shown");
+  bodyEl.classList.add("player-hud-hidden");
+  playerEl.classList.add("player-hud-hidden");
+  syncTick();
+  assert.equal(backBtn.classList.contains("is-visible"), false, "must hide when player-hud-hidden");
+  bodyEl.classList.remove("player-hud-hidden");
+  playerEl.classList.remove("player-hud-hidden");
+  bodyEl.classList.add("gp-vod-active");
+  syncTick();
+  assert.equal(backBtn.classList.contains("is-visible"), false, "must hide when gp-vod-active");
+
+  // 2. desktop-controls.js legacy VOD HUD must clear BOTH is-visible & dpb-mouse-visible and set player-hud-hidden
+  const timers = [];
+  let nextTid = 1;
+  const byId2 = {};
+  function makeEl2(id, classes) {
+    const el = makeEl(id, classes);
+    let _html = "";
+    Object.defineProperty(el, "innerHTML", {
+      get() { return _html; },
+      set(v) {
+        _html = String(v || "");
+        const re = /id=["']([^"']+)["']/g;
+        let m;
+        while ((m = re.exec(_html)) !== null) {
+          if (!byId2[m[1]]) makeEl2(m[1], []);
+        }
+      },
+    });
+    el.appendChild = function (c) { c.parentNode = this; this.children.push(c); if (c.id) byId2[c.id] = c; return c; };
+    el.insertBefore = function (c) { c.parentNode = this; this.children.unshift(c); if (c.id) byId2[c.id] = c; return c; };
+    el.querySelector = function (sel) {
+      const m = /#([a-zA-Z0-9_-]+)/.exec(sel);
+      if (m) return byId2[m[1]] || null;
+      const c = /^\.([a-zA-Z0-9_-]+)$/.exec(sel);
+      if (c) return this.children.find((ch) => ch.classList && ch.classList.contains(c[1])) || null;
+      return null;
+    };
+    if (id) byId2[id] = el;
+    return el;
+  }
+  const p2 = makeEl2("screen-player", ["screen", "is-active"]);
+  const vodBar = makeEl2("player-vod-infobar", ["is-active"]);
+  const liveBar = makeEl2("player-infobar", []);
+  const topTools = makeEl2("top-tools", ["desktop-player-tools"]);
+  const video = makeEl2("player-video", ["player-video"]);
+  video.paused = false;
+  video.duration = 7200;
+  video.currentTime = 100;
+  video.src = "http://127.0.0.1:8795/s/abcd1234.mp4";
+  video.__xtRawSrc = video.src;
+  const track2 = makeEl2("vod-seekbar", []);
+  makeEl2("vod-seek-buffered", []);
+  makeEl2("vod-seek-progress", []);
+  makeEl2("vod-seek-thumb", []);
+  makeEl2("vod-time-current", []);
+  makeEl2("vod-time-total", []);
+  makeEl2("player-status", []);
+  makeEl2("player-episodes", []);
+  makeEl2("vod-infobar-title", []);
+  makeEl2("vod-infobar-poster", []);
+  vodBar.appendChild(track2);
+  vodBar.appendChild(makeEl2("", ["vod-bottom-row"]));
+  p2.appendChild(topTools);
+  p2.appendChild(video);
+  p2.appendChild(vodBar);
+  p2.appendChild(liveBar);
+  const body2 = makeEl2("body", []);
+  const dcCtx = {
+    console, URL, CustomEvent: function (t, o) { return Object.assign({ type: t }, o); },
+    setTimeout(fn, ms) { const id = nextTid++; timers.push({ id, fn, ms, cleared: false }); return id; },
+    clearTimeout(id) { const t = timers.find((x) => x.id === id); if (t) t.cleared = true; },
+    setInterval: () => 1, clearInterval() {},
+    fetch: () => Promise.resolve({ json: () => Promise.resolve({}) }),
+    localStorage: { getItem: () => null, setItem() {} },
+    requestAnimationFrame: () => 1,
+    document: {
+      readyState: "complete",
+      body: body2,
+      getElementById: (id) => byId2[id] || null,
+      createElement: () => makeEl2("", []),
+      createDocumentFragment: () => makeEl2("", []),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    xuperDesktopInfo: { serviceUrl: "http://127.0.0.1:8915/tok", relayUrl: "http://127.0.0.1:59013" },
+    addEventListener() {}, dispatchEvent() {},
+  };
+  dcCtx.window = dcCtx;
+  dcCtx.self = dcCtx;
+  vm.runInNewContext(fs.readFileSync(path.join(root, "data/resources/app/ui/js/desktop-controls.js"), "utf8"), dcCtx, { filename: "desktop-controls.js" });
+  dcCtx.__xuperShowLegacyHud();
+  assert.equal(vodBar.classList.contains("is-visible"), true);
+  assert.equal(vodBar.classList.contains("dpb-mouse-visible"), true);
+  assert.equal(p2.classList.contains("player-hud-hidden"), false);
+  const hideT = timers.filter((t) => !t.cleared && t.ms === 3600).pop();
+  assert.ok(hideT, "legacy HUD must schedule 3600ms auto-hide timer");
+  hideT.fn();
+  assert.equal(vodBar.classList.contains("is-visible"), false, "auto-hide must clear is-visible on vodBar");
+  assert.equal(vodBar.classList.contains("dpb-mouse-visible"), false, "auto-hide must clear dpb-mouse-visible on vodBar");
+  assert.equal(topTools.classList.contains("is-visible"), false, "auto-hide must clear is-visible on topTools");
+  assert.equal(p2.classList.contains("player-hud-hidden"), true, "auto-hide must set player-hud-hidden on screen-player");
+  assert.equal(body2.classList.contains("player-hud-hidden"), true, "auto-hide must set player-hud-hidden on body");
+
+  // 3. CSS guards for gp-vod-active + player-hud-hidden
+  const gpCss = fs.readFileSync(path.join(root, "data/resources/app/ui/css/google-player.css"), "utf8");
+  const dpCss = fs.readFileSync(path.join(root, "data/resources/app/ui/css/desktop-patches.css"), "utf8");
+  assert.ok(gpCss.includes("body.gp-vod-active #stv-global-back"), "google-player.css must hide #stv-global-back");
+  assert.ok(gpCss.includes("body.gp-vod-active .desktop-player-tools"), "google-player.css must hide .desktop-player-tools");
+  assert.ok(dpCss.includes("body.player-hud-hidden #stv-global-back"), "desktop-patches.css must hide #stv-global-back when HUD hidden");
+  assert.ok(dpCss.includes("#screen-player.player-hud-hidden .player-vod-infobar"), "desktop-patches.css must hide vod bar when HUD hidden");
+  console.log("[smoke] Fullscreen HUD auto-hide regression tests OK");
+}
+
+function runAvSyncRegressionTests() {
+  const ffmpegExe = path.join(root, "src-tauri", "binaries", "ffmpeg.exe");
+  if (!fs.existsSync(ffmpegExe)) return;
+
+  // Verify buildArgs directly without binding a duplicate relay port
+  process.env.XUPER_RELAY_PORT = "0";
+  const relayMod = require(path.join(root, "data", "resources", "app", "service", "ffmpeg-relay.js"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xuper-avsync-"));
+  try {
+    const aacArgs = relayMod.buildArgs({ url: "sample.ts", hevc: true }, 5.5, 0, { aac: true, viaProxy: false }, "mp4");
+    assert.ok(aacArgs.includes("-avoid_negative_ts") && aacArgs.includes("make_zero"), "AAC relay must include -avoid_negative_ts make_zero");
+    assert.ok(!aacArgs.some((x) => String(x).includes("negative_cts_offsets")), "empty_moov fMP4 must not use negative_cts_offsets");
+    assert.ok(!aacArgs.includes("-frag_duration"), "frag_keyframe must not mix conflicting -frag_duration");
+    assert.ok(aacArgs.includes("+genpts+discardcorrupt"), "relay must enable +genpts+discardcorrupt");
+
+    // Generate 14s B-frame MPEG-TS (GOP=72=3s, non-zero PTS +36000s) with white flash + 1kHz beep every 2s
+    const tsIn = path.join(dir, "sync.ts");
+    execFileSync(ffmpegExe, [
+      "-y", "-hide_banner", "-loglevel", "error",
+      "-f", "lavfi", "-i", "color=c=black:s=160x90:r=24:d=14,geq=lum='if(gte(mod(T+0.001,2),0)*lt(mod(T+0.001,2),0.09)*gt(T,1),255,0)':cb=128:cr=128",
+      "-f", "lavfi", "-i", "aevalsrc='if(gte(mod(t+0.001,2),0)*lt(mod(t+0.001,2),0.09)*gt(t,1),0.8*sin(2*PI*1000*t),0)':s=48000:d=14:c=stereo",
+      "-c:v", "libx264", "-preset", "ultrafast", "-bf", "3", "-g", "72", "-keyint_min", "72", "-sc_threshold", "0",
+      "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+      "-output_ts_offset", "36000",
+      "-f", "mpegts", tsIn,
+    ], { stdio: "pipe" });
+
+    function measureSyncMs(mp4Path) {
+      const { spawnSync } = require("node:child_process");
+      const vp = spawnSync(ffmpegExe, [
+        "-hide_banner", "-loglevel", "info", "-i", mp4Path,
+        "-vf", "scale=16:16,showinfo", "-vsync", "0", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
+      ], { maxBuffer: 20 * 1024 * 1024 });
+      const ptsList = [];
+      const vErr = vp.stderr.toString("utf8");
+      const rePts = /pts_time:([0-9.\-]+)/g;
+      let m;
+      while ((m = rePts.exec(vErr)) !== null) ptsList.push(parseFloat(m[1]));
+      const flashes = [];
+      let prevB = false;
+      for (let i = 0; i < ptsList.length; i++) {
+        const off = i * 256;
+        if (off + 256 > vp.stdout.length) break;
+        let sum = 0;
+        for (let k = 0; k < 256; k++) sum += vp.stdout[off + k];
+        const bright = (sum / 256) > 120;
+        if (bright && !prevB) flashes.push(ptsList[i]);
+        prevB = bright;
+      }
+
+      const ap = spawnSync(ffmpegExe, [
+        "-hide_banner", "-loglevel", "info", "-i", mp4Path,
+        "-af", "ashowinfo", "-f", "s16le", "-ac", "1", "-ar", "48000", "pipe:1",
+      ], { maxBuffer: 20 * 1024 * 1024 });
+      const aErr = ap.stderr.toString("utf8");
+      const mA = /pts_time:([0-9.\-]+)/.exec(aErr);
+      const aStart = mA ? parseFloat(mA[1]) : 0;
+      const beeps = [];
+      let prevL = false;
+      const pcm = ap.stdout;
+      for (let s = 0; s + 240 <= pcm.length / 2; s += 240) {
+        let peak = 0;
+        for (let j = 0; j < 240; j++) {
+          const val = Math.abs(pcm.readInt16LE((s + j) * 2));
+          if (val > peak) peak = val;
+        }
+        const loud = peak > 4000;
+        if (loud && !prevL) beeps.push(aStart + s / 48000);
+        prevL = loud;
+      }
+      assert.ok(flashes.length >= 2 && beeps.length >= 2, `expected flashes/beeps, got ${flashes.length}/${beeps.length}`);
+      return flashes.filter((f) => f > 1.0).map((f) => {
+        const nearest = beeps.reduce((best, b) => (Math.abs(b - f) < Math.abs(best - f) ? b : best), beeps[0]);
+        return Math.round((nearest - f) * 1000 * 10) / 10;
+      });
+    }
+
+    for (const ss of [0, 4.1, 5.5]) {
+      const args = relayMod.buildArgs({ url: tsIn, hevc: false }, ss, 0, { aac: true, viaProxy: false }, "mp4");
+      const outPath = path.join(dir, `out_${ss}.mp4`);
+      const mp4Buf = execFileSync(ffmpegExe, args, { maxBuffer: 20 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+      fs.writeFileSync(outPath, mp4Buf);
+      const errs = measureSyncMs(outPath);
+      assert.ok(errs.length >= 2, `need >=2 measured flashes at ss=${ss}`);
+      for (const eMs of errs) {
+        assert.ok(Math.abs(eMs) <= 60, `A/V sync error too large at ss=${ss}: ${eMs}ms (errs=${JSON.stringify(errs)})`);
+      }
+    }
+    console.log("[smoke] FFmpeg A/V sync regression tests OK (start=0, seek=4.1s, seek=5.5s all within <=60ms)");
+  } finally {
+    try { relayMod.close(); } catch (_) {}
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
   }
 }

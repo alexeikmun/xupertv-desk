@@ -4,12 +4,20 @@
    Sin backdrop-filter para 60 FPS fluidos en Electron/Windows.
    ============================================================================ */
 
-/* Ocultar la barra VOD vieja cuando el nuevo Google Player está activo */
+/* Ocultar la barra VOD vieja y controles globales cuando el Google Player está activo */
 body.gp-vod-active #player-vod-infobar,
-body.gp-vod-active .dpb-vod-bar {
+body.gp-vod-active .dpb-vod-bar,
+body.gp-vod-active .desktop-player-tools,
+body.gp-vod-active #stv-global-back {
   display: none !important;
   opacity: 0 !important;
   pointer-events: none !important;
+}
+
+body.gp-vod-active #screen-player.is-active.player-hud-hidden,
+body.gp-vod-active #screen-player.is-active.player-hud-hidden video,
+#gp-vod-overlay.gp-hidden {
+  cursor: none !important;
 }
 
 #gp-vod-overlay {
@@ -455,4 +463,188 @@ body.gp-vod-active .dpb-vod-bar {
 
 .gp-seek-wrap {
   touch-action: none;
+}
+
+/* ============================================================================
+   SKIP INTRO PILL & AUTO-NEXT EPISODE COUNTDOWN CARD
+   ============================================================================ */
+.gp-btn-autonext {
+  display: none;
+  font-size: 12px;
+  padding: 0 11px;
+  opacity: 0.72;
+}
+.gp-btn-autonext.is-shown {
+  display: inline-flex;
+}
+.gp-btn-autonext.is-on {
+  opacity: 1;
+  border-color: rgba(255, 77, 94, 0.7);
+  color: #ffffff;
+}
+
+.gp-skip-intro {
+  position: absolute;
+  right: 32px;
+  bottom: 138px;
+  z-index: 6;
+  display: none;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+  transition: bottom 0.2s ease, transform 0.16s ease;
+}
+.gp-skip-intro.is-shown {
+  display: inline-flex;
+}
+#gp-vod-overlay.gp-hidden .gp-skip-intro.is-shown {
+  bottom: 36px;
+}
+.gp-skip-intro-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 18px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  background: rgba(20, 23, 32, 0.94);
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  cursor: pointer;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72);
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+.gp-skip-intro-btn:hover,
+.gp-skip-intro-btn:focus-visible {
+  background: #ff4d5e;
+  border-color: #ffffff;
+  color: #08090d;
+  transform: translateY(-2px);
+  outline: none;
+}
+.gp-skip-intro-delta {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  font-size: 12px;
+  font-weight: 700;
+}
+.gp-skip-intro-btn:hover .gp-skip-intro-delta {
+  background: rgba(8, 9, 13, 0.22);
+}
+.gp-skip-intro-dismiss {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(20, 23, 32, 0.92);
+  color: #b7c0d8;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.gp-skip-intro-dismiss:hover {
+  background: #1f2433;
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.gp-upnext {
+  position: absolute;
+  right: 32px;
+  bottom: 138px;
+  z-index: 7;
+  width: 340px;
+  max-width: calc(100vw - 48px);
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 77, 94, 0.65);
+  background: rgba(14, 17, 24, 0.96);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.85);
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: auto;
+  transition: bottom 0.2s ease;
+}
+.gp-upnext.is-shown {
+  display: flex;
+}
+#gp-vod-overlay.gp-hidden .gp-upnext.is-shown {
+  bottom: 36px;
+}
+.gp-upnext-eyebrow {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  color: #ff4d5e;
+  text-transform: uppercase;
+}
+.gp-upnext-title {
+  font-size: 17px;
+  font-weight: 800;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gp-upnext-sub {
+  font-size: 13px;
+  color: #b7c0d8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gp-upnext-bar {
+  width: 100%;
+  height: 4px;
+  margin-top: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.gp-upnext-bar-fill {
+  width: 0%;
+  height: 100%;
+  background: #ff4d5e;
+  transition: width 0.3s linear;
+}
+.gp-upnext-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.gp-upnext-play {
+  flex: 1;
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 0;
+  background: #ff4d5e;
+  color: #08090d;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.gp-upnext-play:hover {
+  background: #ff6b79;
+}
+.gp-upnext-cancel {
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: #141720;
+  color: #d6dceb;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.gp-upnext-cancel:hover {
+  background: #1f2433;
+  color: #ffffff;
 }

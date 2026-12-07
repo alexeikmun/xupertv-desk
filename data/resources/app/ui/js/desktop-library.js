@@ -452,15 +452,16 @@
       var item = X.playerItem;
       var ep = X.playerEpisode;
       var cid = String(item.id);
-      var eid = ep && ep.id ? String(ep.id) : "";
-      var isSeries = Boolean(eid || item.type === "teleplay" || (Array.isArray(item.episodes) && item.episodes.length));
+      var hasMultiEp = (Array.isArray(item.episodes) && item.episodes.length > 1) || (Array.isArray(item.seasons) && item.seasons.length > 1);
+      var isSeries = Boolean(item.type === "teleplay" || hasMultiEp || /^mz_(?:tvshows|animes|novels)_/i.test(cid));
+      var eid = isSeries && ep && ep.id && String(ep.id) !== cid ? String(ep.id) : "";
       return {
         contentId: cid,
         seriesId: isSeries ? cid : null,
-        episodeId: eid && eid !== cid ? eid : "",
-        seasonNumber: ep && ep.season != null ? Number(ep.season) : (X.playerSeasonIndex != null && isSeries ? Number(X.playerSeasonIndex) + 1 : null),
-        episodeNumber: ep && (ep.number || ep.seriesNumber) ? Number(ep.number || ep.seriesNumber) : null,
-        episodeTitle: ep && (ep.title || ep.name) ? String(ep.title || ep.name) : "",
+        episodeId: eid,
+        seasonNumber: isSeries ? (ep && ep.season != null ? Number(ep.season) : (X.playerSeasonIndex != null ? Number(X.playerSeasonIndex) + 1 : null)) : null,
+        episodeNumber: isSeries && ep && (ep.number || ep.seriesNumber) ? Number(ep.number || ep.seriesNumber) : null,
+        episodeTitle: isSeries && ep && (ep.title || ep.name) ? String(ep.title || ep.name) : "",
         title: String(item.title || item.name || "Contenido"),
         poster: String(item.poster || item.cover || ""),
         backdrop: String(item.landscape || ""),
@@ -654,7 +655,8 @@
 
     // Play movie or specific episode via unified Catalog Player with exact resumeSec
     if (window.XuperDesktopCatalog && typeof window.XuperDesktopCatalog.playItem === "function") {
-      var epTag = (item.seasonNumber || item.episodeNumber)
+      var isEpItem = Boolean(item.episodeId) || item.contentType === "episode";
+      var epTag = (isEpItem && (item.seasonNumber || item.episodeNumber))
         ? (" - " + (item.seasonNumber ? "T" + item.seasonNumber : "") + (item.episodeNumber ? "E" + item.episodeNumber : ""))
         : "";
       window.XuperDesktopCatalog.playItem({
@@ -707,16 +709,28 @@
 
     var items = store.continueWatching || [];
     var wrap = document.getElementById("cw-home-rail-wrap");
-    var railShiftPx = 452;
+    var railShiftPx = 468;
 
-    // Record original top positions of non-CW elements below the hero bento (top >= 740)
+    // Detect the top coordinate of the first real catalog rail below the hero banner (e.g. 496px in redesign)
     var children = Array.prototype.slice.call(page.children);
+    var insertTop = Infinity;
+    for (var k = 0; k < children.length; k++) {
+      var el = children[k];
+      if (el.id === "cw-home-rail-wrap" || el.style.display === "none") continue;
+      if (el.classList.contains("kids-subtitle") || el.classList.contains("catalog-rail")) {
+        var baseT = el.dataset.cwBaseTop !== undefined ? parseFloat(el.dataset.cwBaseTop) : parseFloat(el.style.top);
+        if (isFinite(baseT) && baseT < insertTop) insertTop = baseT;
+      }
+    }
+    if (!isFinite(insertTop)) insertTop = 496;
+
+    // Record original top positions of all rails/subtitles at or below insertTop
     for (var i = 0; i < children.length; i++) {
       var ch = children[i];
       if (ch.id === "cw-home-rail-wrap" || ch.style.display === "none") continue;
       if (ch.dataset.cwBaseTop === undefined) {
         var topVal = parseFloat(ch.style.top);
-        if (isFinite(topVal) && topVal >= 740) {
+        if (isFinite(topVal) && topVal >= insertTop - 4) {
           ch.dataset.cwBaseTop = String(topVal);
         }
       }
@@ -732,7 +746,7 @@
       return;
     }
 
-    // Shift subsequent rails downward cleanly
+    // Shift subsequent rails downward cleanly so nothing overlaps
     for (var s = 0; s < children.length; s++) {
       if (children[s].dataset.cwBaseTop !== undefined) {
         children[s].style.top = (parseFloat(children[s].dataset.cwBaseTop) + railShiftPx) + "px";
@@ -745,11 +759,11 @@
       wrap.className = "cw-home-rail-wrap";
       wrap.style.position = "absolute";
       wrap.style.left = "48px";
-      wrap.style.top = "772px";
       wrap.style.width = "1824px";
       wrap.style.height = "436px";
       page.insertBefore(wrap, page.firstChild);
     }
+    wrap.style.top = insertTop + "px";
 
     var html =
       '<div class="cw-rail-header">' +
