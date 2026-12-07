@@ -39,6 +39,15 @@
     var u = stripWebOsMediaOption(url);
     return /\.(?:ts|m2ts)(?:$|[?#])/i.test(u);
   }
+  function isMacPlatform() {
+    if (window.xuperDesktopInfo && window.xuperDesktopInfo.platform === "darwin") return true;
+    return /Mac OS X|Macintosh/i.test(navigator.userAgent || "") && !/Chrome|Chromium|Edg\//i.test(navigator.userAgent || "");
+  }
+  function isMacRelayFmp4Url(url) {
+    if (!isMacPlatform()) return false;
+    var u = stripWebOsMediaOption(url);
+    return isRelayUrl(u, /^\/(?:s\/|fix\?)/i);
+  }
   function isBlobUrl(url) {
     return /^blob:/i.test(String(url || ""));
   }
@@ -57,6 +66,7 @@
     el.__xtPendingUrl = "";
     el.__xtInDesktopLoad = true;
     var hlsFlag = isHlsUrl(url);
+    var relayFmp4Flag = isMacRelayFmp4Url(url);
     var titleEl = document.getElementById("vod-infobar-title") || document.querySelector(".live-info-name");
     var title = (titleEl && titleEl.textContent && titleEl.textContent.trim()) || "XuperTV 3.1.97";
     var liveBar = document.getElementById("player-infobar");
@@ -71,8 +81,9 @@
     try {
       window.XuperDesktopMedia.load(el, url, {
         isHls: hlsFlag,
+        isRelayFmp4: relayFmp4Flag,
         isLive: isLiveNow,
-        mime: hlsFlag ? "application/x-mpegurl" : "video/mp2t"
+        mime: hlsFlag ? "application/x-mpegurl" : (relayFmp4Flag ? "video/mp4" : "video/mp2t")
       });
     } finally {
       el.__xtInDesktopLoad = false;
@@ -140,7 +151,7 @@
           if (window.XuperDesktopMedia) window.XuperDesktopMedia.stop(this);
           return srcDesc.set.call(this, "");
         }
-        if (isHlsUrl(str) || isTsUrl(str)) {
+        if (isHlsUrl(str) || isTsUrl(str) || isMacRelayFmp4Url(str)) {
           this.__xtPendingUrl = str;
           return;
         }
@@ -171,7 +182,7 @@
   HTMLMediaElement.prototype.load = function () {
     if (this.__xtInDesktopLoad) return origLoad.apply(this, arguments);
     var url = this.__xtPendingUrl || extractSourceUrl(this);
-    if (url && !isBlobUrl(url) && (isHlsUrl(url) || isTsUrl(url)) && window.XuperDesktopMedia) {
+    if (url && !isBlobUrl(url) && (isHlsUrl(url) || isTsUrl(url) || isMacRelayFmp4Url(url)) && window.XuperDesktopMedia) {
       dispatchDesktopLoad(this, url);
       return;
     }

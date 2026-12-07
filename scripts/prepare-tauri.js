@@ -15,16 +15,29 @@ const args = new Set(process.argv.slice(2));
 const onlyFrontend = args.has("--frontend-only");
 const onlySidecar = args.has("--sidecar-only");
 
+const isWin = process.platform === "win32";
+const exeExt = isWin ? ".exe" : "";
+
+function getBunTarget() {
+  if (process.platform === "darwin") {
+    return process.arch === "arm64" ? "bun-darwin-arm64" : "bun-darwin-x64";
+  }
+  if (process.platform === "linux") {
+    return process.arch === "arm64" ? "bun-linux-arm64" : "bun-linux-x64";
+  }
+  return "bun-windows-x64";
+}
+
 function ensureAppDeps() {
   const hls = path.join(appDir, "node_modules", "hls.js", "dist", "hls.min.js");
   const shaka = path.join(appDir, "node_modules", "shaka-player", "dist", "shaka-player.compiled.js");
-  const ffmpeg = path.join(appDir, "node_modules", "ffmpeg-static", "ffmpeg.exe");
+  const ffmpeg = path.join(appDir, "node_modules", "ffmpeg-static", `ffmpeg${exeExt}`);
   if (!fs.existsSync(hls) || !fs.existsSync(shaka) || !fs.existsSync(ffmpeg)) {
     console.log("[prepare] installing app runtime deps with pnpm...");
     execFileSync(
-      process.platform === "win32" ? "pnpm.cmd" : "pnpm",
+      isWin ? "pnpm.cmd" : "pnpm",
       ["install", "--no-lockfile", "--config.node-linker=hoisted", "--config.dangerously-allow-all-builds=true"],
-      { cwd: appDir, stdio: "inherit", shell: process.platform === "win32" }
+      { cwd: appDir, stdio: "inherit", shell: isWin }
     );
   }
 }
@@ -63,22 +76,34 @@ function buildFrontend() {
     path.join(vendorDir, "mpegts.js")
   );
   fs.mkdirSync(iconDir, { recursive: true });
-  fs.copyFileSync(path.join(appDir, "build", "icon.ico"), path.join(iconDir, "icon.ico"));
+  const icoSrc = path.join(appDir, "build", "icon.ico");
+  if (fs.existsSync(icoSrc)) {
+    fs.copyFileSync(icoSrc, path.join(iconDir, "icon.ico"));
+  }
   console.log("[prepare] frontend staged -> dist/");
 }
 
 function buildSidecar() {
+  fs.rmSync(binDir, { recursive: true, force: true });
   fs.mkdirSync(binDir, { recursive: true });
-  const outExe = path.join(binDir, "xuper-service.exe");
-  console.log("[prepare] compiling sidecar with bun...");
+  const outExe = path.join(binDir, `xuper-service${exeExt}`);
+  const bunTarget = getBunTarget();
+  console.log(`[prepare] compiling sidecar with bun (${bunTarget})...`);
   execFileSync(
     "bun",
-    ["build", "--compile", "--minify", "--target=bun-windows-x64", path.join(root, "sidecar", "entry.js"), "--outfile", outExe],
+    ["build", "--compile", "--minify", `--target=${bunTarget}`, path.join(root, "sidecar", "entry.js"), "--outfile", outExe],
     { cwd: root, stdio: "inherit" }
   );
-  const ffmpegSrc = path.join(appDir, "node_modules", "ffmpeg-static", "ffmpeg.exe");
+  if (!isWin) {
+    fs.chmodSync(outExe, 0o755);
+  }
+  const ffmpegSrc = path.join(appDir, "node_modules", "ffmpeg-static", `ffmpeg${exeExt}`);
   if (fs.existsSync(ffmpegSrc)) {
-    fs.copyFileSync(ffmpegSrc, path.join(binDir, "ffmpeg.exe"));
+    const ffmpegDst = path.join(binDir, `ffmpeg${exeExt}`);
+    fs.copyFileSync(ffmpegSrc, ffmpegDst);
+    if (!isWin) {
+      fs.chmodSync(ffmpegDst, 0o755);
+    }
   }
   console.log("[prepare] sidecar + ffmpeg staged -> src-tauri/binaries/");
 }

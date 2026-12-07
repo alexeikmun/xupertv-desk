@@ -20,11 +20,14 @@
     "active": true,
     "targets": ["nsis"],
     "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
       "icons/icon.ico"
     ],
     "resources": {
-      "binaries/xuper-service.exe": "binaries/xuper-service.exe",
-      "binaries/ffmpeg.exe": "binaries/ffmpeg.exe",
+      "binaries/*": "binaries/",
       "../data/resources/app/service/catalog-backup/*": "service/catalog-backup/",
       "../data/resources/app/service/seeds-fallback.json": "service/seeds-fallback.json",
       "../data/resources/app/package.json": "package.json"

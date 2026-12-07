@@ -14,6 +14,16 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(target_os = "windows")]
+const SIDECAR_BIN: &str = "xuper-service.exe";
+#[cfg(not(target_os = "windows"))]
+const SIDECAR_BIN: &str = "xuper-service";
+
+#[cfg(target_os = "windows")]
+const FFMPEG_BIN_NAME: &str = "ffmpeg.exe";
+#[cfg(not(target_os = "windows"))]
+const FFMPEG_BIN_NAME: &str = "ffmpeg";
+
 const VALID_VIDEO_PROFILES: [&str; 5] = ["auto", "nvidia", "amd_intel", "opengl", "low_end"];
 
 struct AppState {
@@ -142,6 +152,7 @@ fn save_window_config(user_data_dir: &PathBuf, cfg: &WindowConfig) {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn browser_args_for_profile(profile: &str) -> String {
     let base = "--disk-cache-size=134217728 --autoplay-policy=no-user-gesture-required --disable-renderer-backgrounding --disable-background-timer-throttling";
     match profile {
@@ -158,8 +169,8 @@ fn resolve_resource_paths(app: &AppHandle) -> (PathBuf, PathBuf, PathBuf) {
         .resource_dir()
         .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
 
-    let sidecar_bundled = res_dir.join("binaries").join("xuper-service.exe");
-    let ffmpeg_bundled = res_dir.join("binaries").join("ffmpeg.exe");
+    let sidecar_bundled = res_dir.join("binaries").join(SIDECAR_BIN);
+    let ffmpeg_bundled = res_dir.join("binaries").join(FFMPEG_BIN_NAME);
     let svc_dir_bundled = res_dir.join("service");
 
     if sidecar_bundled.exists() {
@@ -174,8 +185,8 @@ fn resolve_resource_paths(app: &AppHandle) -> (PathBuf, PathBuf, PathBuf) {
         cwd.parent().map(|p| p.to_path_buf()).unwrap_or(cwd)
     };
     (
-        repo_root.join("src-tauri").join("binaries").join("xuper-service.exe"),
-        repo_root.join("src-tauri").join("binaries").join("ffmpeg.exe"),
+        repo_root.join("src-tauri").join("binaries").join(SIDECAR_BIN),
+        repo_root.join("src-tauri").join("binaries").join(FFMPEG_BIN_NAME),
         repo_root.join("data").join("resources").join("app").join("service"),
     )
 }
@@ -252,6 +263,13 @@ fn spawn_sidecar(
 fn build_init_script(service_url: &str, relay_url: &str) -> String {
     let escaped_url = serde_json::to_string(service_url).unwrap_or_else(|_| "\"http://127.0.0.1:8915\"".to_string());
     let escaped_relay = serde_json::to_string(relay_url).unwrap_or_else(|_| "\"http://127.0.0.1:8795\"".to_string());
+    let platform = if cfg!(target_os = "macos") {
+        "darwin"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    };
     format!(
         r#"(function () {{
   "use strict";
@@ -272,7 +290,7 @@ fn build_init_script(service_url: &str, relay_url: &str) -> String {
     }}).then(function (r) {{ return r.json(); }});
   }}
   window.xuperDesktopInfo = Object.freeze({{
-    platform: "windows",
+    platform: "{platform}",
     serviceUrl: serviceUrl,
     relayUrl: relayUrl,
     appVersion: "3.1.96",
@@ -491,17 +509,18 @@ pub fn run() {
                 sidecar: Mutex::new(Some(child)),
             });
 
+            #[cfg(target_os = "windows")]
             let browser_args = browser_args_for_profile(&active_profile);
             let init_script = build_init_script(&service_url, &relay_url);
             let nav_handle = app.handle().clone();
 
-            let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+            let mut win_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Xuper TV")
                 .inner_size(win_cfg.width as f64, win_cfg.height as f64)
                 .min_inner_size(960.0, 540.0)
                 .maximized(win_cfg.maximized)
                 .visible(true)
-                .additional_browser_args(&browser_args)
                 .initialization_script(&init_script)
                 .on_navigation(move |url| {
                     let s = url.as_str();
@@ -515,8 +534,14 @@ pub fn run() {
                         let _ = nav_handle.opener().open_url(s, None::<&str>);
                     }
                     false
-                })
-                .build()?;
+                });
+
+            #[cfg(target_os = "windows")]
+            {
+                win_builder = win_builder.additional_browser_args(&browser_args);
+            }
+
+            let win = win_builder.build()?;
 
             let close_win = win.clone();
             let close_dir = user_data_dir.clone();
