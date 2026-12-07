@@ -41,8 +41,6 @@
   var muteBtn = null;
   var volSlider = null;
   var volPctEl = null;
-  var audioBtn = null;
-  var audioMenu = null;
   var qualBtn = null;
   var qualMenu = null;
   var speedBtn = null;
@@ -284,7 +282,6 @@
     if (state.hideTimer) clearTimeout(state.hideTimer);
     if (video && !video.paused && !state.scrubbing) {
       state.hideTimer = setTimeout(function () {
-        if (audioMenu && audioMenu.classList.contains("is-open")) return;
         if (qualMenu && qualMenu.classList.contains("is-open")) return;
         if (state.active && video && !video.paused && !state.scrubbing) {
           setGpHudHidden(true);
@@ -603,16 +600,6 @@
     }
     if (muteBtn) {
       muteBtn.textContent = savedVolPct === 0 ? "🔇" : (savedVolPct < 60 ? "🔉" : "🔊");
-    }
-    if (audioMenu) {
-      var pBtns = audioMenu.querySelectorAll("[data-gp-preset]");
-      for (var i = 0; i < pBtns.length; i++) {
-        pBtns[i].classList.toggle("is-selected", pBtns[i].getAttribute("data-gp-preset") === savedPreset);
-      }
-      var vBtns = audioMenu.querySelectorAll("[data-gp-vol]");
-      for (var j = 0; j < vBtns.length; j++) {
-        vBtns[j].classList.toggle("is-selected", Number(vBtns[j].getAttribute("data-gp-vol")) === savedVolPct);
-      }
     }
     if (!silentToast) {
       showToast("Volumen: " + savedVolPct + "%", 1600);
@@ -937,25 +924,6 @@
             '<input type="range" class="gp-vol-slider" id="gp-vol-slider" min="0" max="100" step="5" value="100" title="Volumen" />' +
             '<span class="gp-vol-pct" id="gp-vol-pct">100%</span>' +
             '<div class="gp-audio-wrap">' +
-              '<button type="button" class="gp-btn" id="gp-btn-audio" title="Opciones de sonido y amplificador">🎧 Sonido</button>' +
-              '<div class="gp-audio-menu" id="gp-audio-menu">' +
-                '<div class="gp-audio-title">Perfil de sonido</div>' +
-                '<div class="gp-audio-grid">' +
-                  '<button type="button" class="gp-audio-opt" data-gp-preset="normal">Normal</button>' +
-                  '<button type="button" class="gp-audio-opt" data-gp-preset="voice">🗣 Voces</button>' +
-                  '<button type="button" class="gp-audio-opt" data-gp-preset="cinema">🎬 Cine</button>' +
-                  '<button type="button" class="gp-audio-opt" data-gp-preset="night">🌙 Nocturno</button>' +
-                '</div>' +
-                '<div class="gp-audio-title">Amplificador de volumen</div>' +
-                '<div class="gp-audio-grid">' +
-                  '<button type="button" class="gp-audio-opt" data-gp-vol="100">100%</button>' +
-                  '<button type="button" class="gp-audio-opt" data-gp-vol="130">130%</button>' +
-                  '<button type="button" class="gp-audio-opt" data-gp-vol="160">160%</button>' +
-                  '<button type="button" class="gp-audio-opt" data-gp-vol="200">200%</button>' +
-                '</div>' +
-              '</div>' +
-            '</div>' +
-            '<div class="gp-audio-wrap">' +
               '<button type="button" class="gp-btn" id="gp-btn-qual" title="Elegir calidad según tu internet">⚙ Calidad</button>' +
               '<div class="gp-audio-menu gp-qual-menu" id="gp-qual-menu">' +
                 '<div class="gp-audio-title">Calidad de video</div>' +
@@ -1007,8 +975,6 @@
     muteBtn = document.getElementById("gp-btn-mute");
     volSlider = document.getElementById("gp-vol-slider");
     volPctEl = document.getElementById("gp-vol-pct");
-    audioBtn = document.getElementById("gp-btn-audio");
-    audioMenu = document.getElementById("gp-audio-menu");
     qualBtn = document.getElementById("gp-btn-qual");
     qualMenu = document.getElementById("gp-qual-menu");
     speedBtn = document.getElementById("gp-btn-speed");
@@ -1061,11 +1027,23 @@
     }
     window.__gpTogglePlay = togglePlay;
 
+    function syncFsButton(forcedFs) {
+      if (!fsBtn) return;
+      var isFs = typeof forcedFs === "boolean" ? forcedFs : !!document.fullscreenElement;
+      fsBtn.textContent = isFs ? "✕" : "⛶";
+      fsBtn.title = isFs ? "Salir de pantalla completa (F)" : "Pantalla completa (F)";
+    }
+
     function toggleFs() {
       try {
         var api = window.xuperDesktopInfo;
         if (api && typeof api.toggleFullscreen === "function") {
-          Promise.resolve(api.toggleFullscreen()).then(function () {
+          Promise.resolve(api.toggleFullscreen()).then(function (res) {
+            var isFs = !!res;
+            syncFsButton(isFs);
+            if (typeof CustomEvent === "function") {
+              window.dispatchEvent(new CustomEvent("xuper-fullscreen-change", { detail: { fullscreen: isFs } }));
+            }
             if (state.active) showControls();
           }).catch(function () {});
           return;
@@ -1076,16 +1054,19 @@
           document.exitFullscreen();
         }
       } catch (_) {}
+      syncFsButton();
       if (state.active) showControls();
     }
-    function onFsChange() {
+    function onFsChange(ev) {
+      var detailFs = ev && ev.detail && typeof ev.detail.fullscreen === "boolean" ? ev.detail.fullscreen : undefined;
+      syncFsButton(detailFs);
       if (!state.active) return;
-      if (audioMenu) audioMenu.classList.remove("is-open");
       if (qualMenu) qualMenu.classList.remove("is-open");
       showControls();
     }
     document.addEventListener("fullscreenchange", onFsChange);
     window.addEventListener("xuper-fullscreen-change", onFsChange);
+    syncFsButton();
 
     document.getElementById("gp-btn-back").addEventListener("click", function (ev) {
       ev.stopPropagation();
@@ -1122,36 +1103,13 @@
       renderBar();
     });
 
-    if (audioBtn && audioMenu) {
-      audioBtn.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        audioMenu.classList.toggle("is-open");
-        showControls();
-      });
-      audioMenu.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        var t = ev.target;
-        if (!t || !t.getAttribute) return;
-        var pr = t.getAttribute("data-gp-preset");
-        if (pr) {
-          applyAudioSettings(savedVolPct, pr, false);
-          return;
-        }
-        var vl = t.getAttribute("data-gp-vol");
-        if (vl !== null) {
-          applyAudioSettings(Number(vl), savedPreset, false);
-        }
-      });
-      overlay.addEventListener("click", function () {
-        audioMenu.classList.remove("is-open");
-        if (qualMenu) qualMenu.classList.remove("is-open");
-      });
-    }
+    overlay.addEventListener("click", function () {
+      if (qualMenu) qualMenu.classList.remove("is-open");
+    });
 
     if (qualBtn && qualMenu) {
       qualBtn.addEventListener("click", function (ev) {
         ev.stopPropagation();
-        if (audioMenu) audioMenu.classList.remove("is-open");
         qualMenu.classList.toggle("is-open");
         showControls();
       });
@@ -1178,7 +1136,7 @@
 
     document.getElementById("gp-btn-cc").addEventListener("click", function (ev) {
       ev.stopPropagation();
-      if (audioMenu) audioMenu.classList.remove("is-open");
+      if (qualMenu) qualMenu.classList.remove("is-open");
       var tracks = video && video.textTracks;
       if (tracks && tracks.length) {
         var esIdx = -1, anyOn = false;
@@ -1212,7 +1170,6 @@
     if (castGpBtn) {
       castGpBtn.addEventListener("click", function (ev) {
         ev.stopPropagation();
-        if (audioMenu) audioMenu.classList.remove("is-open");
         if (qualMenu) qualMenu.classList.remove("is-open");
         var raw = getRawSrc();
         if (raw) {
@@ -1226,7 +1183,7 @@
             updatedAt: Date.now()
           };
         }
-        var origCast = document.getElementById("desktop-cast-btn") || document.querySelector(".desktop-cast-trigger");
+        var origCast = document.getElementById("desktop-cast-open") || document.getElementById("desktop-cast-btn") || document.querySelector(".desktop-cast-trigger");
         if (origCast) origCast.click();
         else showToast("Abre el panel de Transmitir desde el reproductor.", 2000);
       });
@@ -1463,9 +1420,18 @@
       if (!state.active) return;
       var psView = document.getElementById("player-playsetting-view");
       if (psView && psView.classList.contains("is-active")) return;
+      var dpsDlg = document.getElementById("dialog-playsettings");
+      if (dpsDlg && dpsDlg.classList.contains("is-open")) return;
+      var peDlg = document.getElementById("player-episodes");
+      if (peDlg && (peDlg.classList.contains("is-open") || peDlg.classList.contains("is-active"))) return;
       var tag = ev.target && ev.target.tagName ? ev.target.tagName.toUpperCase() : "";
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       var k = String(ev.key || "");
+      if (k === "Escape" && qualMenu && qualMenu.classList.contains("is-open")) {
+        ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation();
+        qualMenu.classList.remove("is-open");
+        return;
+      }
       if (k === " " || k === "k" || k === "K") {
         ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation();
         togglePlay();
@@ -1477,8 +1443,14 @@
         performSeek(getCurrentSec() - 10);
       } else if (k === "m" || k === "M") {
         ev.preventDefault(); ev.stopPropagation();
-        video.muted = !video.muted;
+        if (video.muted || savedVolPct === 0) {
+          video.muted = false;
+          applyAudioSettings(savedVolPct > 0 ? savedVolPct : 100, savedPreset, true);
+        } else {
+          video.muted = true;
+        }
         renderBar();
+        showControls();
       } else if (k === "f" || k === "F") {
         ev.preventDefault(); ev.stopPropagation();
         toggleFs();

@@ -10,17 +10,61 @@
   var backBtn = null;
 
   function triggerBack() {
+    /* Si está abierto el buscador de canales en vivo, cerrarlo primero */
+    if (document.getElementById("stv-live-search-bar")) {
+      closeLiveSearchBar();
+      return;
+    }
     /* Si hay un modal abierto de Multi-Servidor, cerrarlo primero */
     var spModal = document.getElementById("stv-sp-modal");
     if (spModal && spModal.parentNode) {
       spModal.parentNode.removeChild(spModal);
       return;
     }
+    /* Si está abierto el teclado virtual de URL */
+    var urlKb = document.getElementById("dialog-url-kb");
+    if (urlKb && urlKb.classList.contains("is-open")) {
+      var cancelKb = document.getElementById("url-kb-btn-cancel");
+      if (cancelKb) { cancelKb.click(); return; }
+    }
     /* Si está abierto el diálogo de Subtítulos/Audio */
     var dpsDlg = document.getElementById("dialog-playsettings");
     if (dpsDlg && dpsDlg.classList.contains("is-open")) {
       var exitDps = document.getElementById("dps-btn-exit");
       if (exitDps) { exitDps.click(); return; }
+    }
+    /* Modales de escritorio manejados por listeners de window (Transmitir, Mi Biblioteca, Catálogo, Videoteca) */
+    var castOv = document.getElementById("desktop-cast-overlay");
+    if (castOv && castOv.classList.contains("is-open")) {
+      var closeCast = document.getElementById("desktop-cast-close");
+      if (closeCast) closeCast.click();
+      else castOv.classList.remove("is-open");
+      return;
+    }
+    var xlibOv = document.getElementById("xlib-overlay");
+    if (xlibOv && xlibOv.classList.contains("is-open")) {
+      if (window.XuperLibrary && typeof window.XuperLibrary.closeLibrary === "function") window.XuperLibrary.closeLibrary();
+      else xlibOv.classList.remove("is-open");
+      return;
+    }
+    var catOv = document.getElementById("desktop-catalog-overlay");
+    if (catOv && catOv.classList.contains("is-open")) {
+      var epDrawer = document.getElementById("dcat-ep-drawer");
+      if (epDrawer && epDrawer.classList.contains("is-open")) {
+        epDrawer.classList.remove("is-open");
+      } else {
+        var closeCat = document.getElementById("dcat-close");
+        if (closeCat) closeCat.click();
+        else catOv.classList.remove("is-open");
+      }
+      return;
+    }
+    var dvrOv = document.getElementById("dvr-overlay");
+    if (dvrOv && dvrOv.classList.contains("is-open")) {
+      var closeDvr = document.getElementById("dvr-close");
+      if (closeDvr) closeDvr.click();
+      else dvrOv.classList.remove("is-open");
+      return;
     }
     /* Enviar evento Escape estándar que maneja app.js en todas las pantallas */
     var ev = new KeyboardEvent("keydown", {
@@ -109,6 +153,14 @@
     var settings = document.getElementById("screen-settings");
     if (settings && settings.classList.contains("is-active")) {
       mountAdultToggleInSettings();
+    }
+    /* Auto-cerrar buscador de canales en vivo si el usuario salió de TV en vivo */
+    if (document.getElementById("stv-live-search-bar")) {
+      var player = document.getElementById("screen-player");
+      var livePlayerOn = !!(player && player.classList.contains("is-active") && !document.body.classList.contains("gp-vod-active"));
+      var home = document.getElementById("screen-home");
+      var liveHomeOn = !!(home && home.classList.contains("is-active") && document.querySelector("#home-pages .home-page.is-active .live-list"));
+      if (!livePlayerOn && !liveHomeOn) closeLiveSearchBar();
     }
   }
 

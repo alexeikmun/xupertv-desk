@@ -1482,6 +1482,12 @@
     }
     if (!playerIsActive() || event.ctrlKey || event.shiftKey) return;
     var key = String(event.key || "").toLowerCase();
+    if (document.body.classList.contains("gp-vod-active") &&
+        (key === "f" || key === "m" || key === " " || key === "k" ||
+         key === "arrowleft" || key === "arrowright" || key === "j" || key === "l" ||
+         key === "n" || key === "s")) {
+      return;
+    }
     var video = document.getElementById("player-video");
     if (key === "f") {
       event.preventDefault();
@@ -1505,7 +1511,7 @@
       }
     } else if ((key === "arrowleft" || key === "arrowright") && video && typeof window.__xuperSeekRelative === "function" && typeof window.__xuperIsSeekableVod === "function" && window.__xuperIsSeekableVod()) {
       var hasOverlay = false;
-      var ovIds = ["player-channels", "player-episodes", "player-playsetting-view", "player-categories", "desktop-cast-modal", "dvr-overlay", "desktop-catalog-overlay", "xlib-overlay"];
+      var ovIds = ["player-channels", "player-episodes", "player-playsetting-view", "player-categories", "desktop-cast-overlay", "dvr-overlay", "desktop-catalog-overlay", "xlib-overlay"];
       for (var oi = 0; oi < ovIds.length; oi++) {
         var ovEl = document.getElementById(ovIds[oi]);
         if (ovEl && (ovEl.classList.contains("is-active") || ovEl.classList.contains("is-open") || ovEl.classList.contains("is-visible"))) {
@@ -3951,7 +3957,7 @@
   function mountModalKeyGuard() {
     window.addEventListener("keydown", function (e) {
       if (e.key === "F11") return;
-      var ids = ["desktop-cast-modal", "dvr-overlay", "desktop-catalog-overlay", "xlib-overlay"];
+      var ids = ["desktop-cast-overlay", "dvr-overlay", "desktop-catalog-overlay", "xlib-overlay"];
       var activeModal = null;
       for (var i = 0; i < ids.length; i++) {
         var el = document.getElementById(ids[i]);
@@ -3984,14 +3990,14 @@
     var suppressClickUntil = 0;
 
     document.addEventListener("dragstart", function (ev) {
-      if (ev.target && ev.target.closest && ev.target.closest(".catalog-rail")) {
+      if (ev.target && ev.target.closest && ev.target.closest(".catalog-rail, .cw-rail-scroller")) {
         ev.preventDefault();
       }
     }, true);
 
     document.addEventListener("pointerdown", function (ev) {
       if (ev.button && ev.button !== 0) return;
-      var rail = ev.target && ev.target.closest ? ev.target.closest(".catalog-rail") : null;
+      var rail = ev.target && ev.target.closest ? ev.target.closest(".catalog-rail, .cw-rail-scroller") : null;
       if (!rail) return;
       drag = { el: rail, id: ev.pointerId, startX: ev.clientX, startScroll: rail.scrollLeft, moved: false };
     }, true);

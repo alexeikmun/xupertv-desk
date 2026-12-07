@@ -41,6 +41,12 @@ body.gp-vod-active #screen-player.is-active.player-hud-hidden video,
   z-index: 120 !important;
 }
 
+/* Elevar subtítulos cuando los controles inferiores del Google Player están visibles */
+body.gp-vod-active #screen-player:has(#gp-vod-overlay.gp-active:not(.gp-hidden)) .player-subtitles {
+  bottom: 148px !important;
+  transition: bottom 0.2s ease;
+}
+
 #gp-vod-overlay.gp-active {
   display: flex;
 }
@@ -97,9 +103,11 @@ body.gp-vod-active #screen-player.is-active.player-hud-hidden video,
   transition: background 0.15s ease, border-color 0.15s ease;
 }
 
-.gp-back-btn:hover {
+.gp-back-btn:hover,
+.gp-back-btn:focus-visible {
   background: #1f2433;
-  border-color: rgba(255, 77, 94, 0.7);
+  border-color: rgba(255, 255, 255, 0.8);
+  outline: none;
 }
 
 .gp-title-wrap {
@@ -124,7 +132,7 @@ body.gp-vod-active #screen-player.is-active.player-hud-hidden video,
   flex-shrink: 0;
   padding: 4px 10px;
   border-radius: 999px;
-  background: #ff4d5e;
+  background: #e50914;
   color: #fff;
   font-size: 12px;
   font-weight: 700;
@@ -220,7 +228,7 @@ body.gp-vod-active #screen-player.is-active.player-hud-hidden video,
   bottom: 0;
   width: 0%;
   border-radius: 999px;
-  background: #ff4d5e;
+  background: linear-gradient(90deg, #e50914 0%, #ff4d5e 100%);
 }
 
 .gp-seek-thumb {
@@ -230,7 +238,7 @@ body.gp-vod-active #screen-player.is-active.player-hud-hidden video,
   width: 15px;
   height: 15px;
   border-radius: 50%;
-  background: #ff4d5e;
+  background: #e50914;
   border: 2px solid #fff;
   transform: translate(-50%, -50%) scale(0.85);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
@@ -297,9 +305,11 @@ body.gp-vod-active #screen-player.is-active.player-hud-hidden video,
   transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
 }
 
-.gp-btn:hover {
+.gp-btn:hover,
+.gp-btn:focus-visible {
   background: #1e2331;
-  border-color: rgba(255, 255, 255, 0.25);
+  border-color: rgba(255, 255, 255, 0.65);
+  outline: none;
 }
 
 .gp-btn:active {
@@ -307,15 +317,16 @@ body.gp-vod-active #screen-player.is-active.player-hud-hidden video,
 }
 
 .gp-btn-primary {
-  background: #ff4d5e;
-  border-color: #ff4d5e;
+  background: #e50914;
+  border-color: #e50914;
   color: #fff;
   min-width: 44px;
 }
 
-.gp-btn-primary:hover {
-  background: #ff6271;
-  border-color: #ff6271;
+.gp-btn-primary:hover,
+.gp-btn-primary:focus-visible {
+  background: #ff2a36;
+  border-color: #ffffff;
 }
 
 .gp-btn-next {
@@ -342,7 +353,7 @@ body.gp-vod-active #screen-player.is-active.player-hud-hidden video,
 
 .gp-vol-slider {
   width: 96px;
-  accent-color: #ff4d5e;
+  accent-color: #e50914;
   cursor: pointer;
 }
 
@@ -519,9 +530,9 @@ body.gp-vod-active #screen-player.is-active.player-hud-hidden video,
 }
 .gp-skip-intro-btn:hover,
 .gp-skip-intro-btn:focus-visible {
-  background: #ff4d5e;
+  background: #e50914;
   border-color: #ffffff;
-  color: #08090d;
+  color: #ffffff;
   transform: translateY(-2px);
   outline: none;
 }
@@ -609,7 +620,7 @@ body.gp-vod-active #screen-player.is-active.player-hud-hidden video,
 .gp-upnext-bar-fill {
   width: 0%;
   height: 100%;
-  background: #ff4d5e;
+  background: linear-gradient(90deg, #e50914 0%, #ff4d5e 100%);
   transition: width 0.3s linear;
 }
 .gp-upnext-actions {
@@ -623,15 +634,18 @@ body.gp-vod-active #screen-player.is-active.player-hud-hidden video,
   height: 38px;
   padding: 0 14px;
   border-radius: 9px;
-  border: 0;
-  background: #ff4d5e;
-  color: #08090d;
+  border: 1px solid transparent;
+  background: #e50914;
+  color: #ffffff;
   font-size: 13px;
   font-weight: 800;
   cursor: pointer;
 }
-.gp-upnext-play:hover {
-  background: #ff6b79;
+.gp-upnext-play:hover,
+.gp-upnext-play:focus-visible {
+  background: #ff2a36;
+  border-color: #ffffff;
+  outline: none;
 }
 .gp-upnext-cancel {
   height: 38px;
@@ -644,7 +658,10 @@ body.gp-vod-active #screen-player.is-active.player-hud-hidden video,
   font-weight: 700;
   cursor: pointer;
 }
-.gp-upnext-cancel:hover {
+.gp-upnext-cancel:hover,
+.gp-upnext-cancel:focus-visible {
   background: #1f2433;
   color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.65);
+  outline: none;
 }
